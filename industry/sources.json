@@ -44,32 +44,32 @@
       "syndicate_fulltext": false
     },
     {
-      "id": "rss-bls-latest",
-      "name": "美国劳工统计局",
+      "id": "rss-ecb-press",
+      "name": "欧洲央行新闻稿",
       "kind": "rss",
       "config": {
-        "feedUrl": "https://www.bls.gov/feed/bls_latest.rss",
+        "feedUrl": "https://www.ecb.europa.eu/rss/press.html",
         "_aihot": {
           "initialBackfillLimit": 8
         }
       },
       "tier": "T1",
-      "owner_entity_id": "bls",
+      "owner_entity_id": "ecb",
       "participation_mode": "editorial",
       "interval_minutes": 120,
       "tags": [
         "官方",
-        "数据"
+        "宏观"
       ],
       "site_fulltext": false,
       "syndicate_fulltext": false
     },
     {
-      "id": "rss-kitco-news",
-      "name": "Kitco 黄金新闻",
+      "id": "rss-investing-gold",
+      "name": "Investing 黄金商品",
       "kind": "rss",
       "config": {
-        "feedUrl": "https://www.kitco.com/rss/KitcoNews.xml",
+        "feedUrl": "https://cn.investing.com/rss/news_11.rss",
         "_aihot": {
           "initialBackfillLimit": 8
         }
@@ -249,6 +249,132 @@
       "tags": [
         "媒体",
         "比特币"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-cnbc-economy",
+      "name": "CNBC 经济",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=20910258",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T2",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 60,
+      "tags": [
+        "媒体",
+        "宏观"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-cnbc-markets",
+      "name": "CNBC 市场",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T2",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 60,
+      "tags": [
+        "媒体",
+        "市场"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-marketwatch",
+      "name": "MarketWatch 头条",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://feeds.content.dowjones.io/public/rss/mw_topstories",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T2",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 60,
+      "tags": [
+        "媒体",
+        "综合"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-bbc-business",
+      "name": "BBC 商业",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://feeds.bbci.co.uk/news/business/rss.xml",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T2",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 60,
+      "tags": [
+        "媒体",
+        "宏观"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-ft-home",
+      "name": "FT 首页",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.ft.com/rss/home",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T2",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 120,
+      "tags": [
+        "媒体",
+        "宏观"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-mining",
+      "name": "Mining.com 矿业",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.mining.com/feed/",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T2",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 120,
+      "tags": [
+        "媒体",
+        "贵金属"
       ],
       "site_fulltext": false,
       "syndicate_fulltext": false
