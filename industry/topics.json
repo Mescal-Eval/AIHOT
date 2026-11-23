@@ -2,328 +2,240 @@
   "groups": [
     {
       "key": "company",
-      "name": "公司与模型",
-      "blurb": "按厂商追踪模型、产品与公司动态"
+      "name": "机构与央行",
+      "blurb": "按机构追踪央行决议、投行动态与行业大事"
     },
     {
       "key": "field",
-      "name": "技术方向",
-      "blurb": "按技术领域深挖：Agent、多模态、具身智能……"
+      "name": "市场方向",
+      "blurb": "按品种与主题深挖：黄金、原油、比特币……"
     },
     {
       "key": "genre",
       "name": "内容类型",
-      "blurb": "按体裁浏览：论文、教程、观点、政策……"
+      "blurb": "按体裁浏览：数据发布、政策监管、行情异动……"
     }
   ],
   "topics": [
     {
-      "slug": "openai",
-      "name": "OpenAI / ChatGPT",
+      "slug": "federal-reserve",
+      "name": "美联储",
       "group": "company",
-      "entityId": "openai",
-      "definition": "OpenAI 的 GPT 系列模型、ChatGPT 与 Sora 产品更新，以及公司战略与人事变化。"
+      "entityId": "federal-reserve",
+      "aliases": ["Fed", "FOMC", "鲍威尔"],
+      "definition": "美联储的利率决议、议息会议纪要、主席讲话与点阵图，以及美国货币政策的一切关键变化。"
     },
     {
-      "slug": "anthropic",
-      "name": "Anthropic / Claude",
+      "slug": "ecb",
+      "name": "欧洲央行",
       "group": "company",
-      "entityId": "anthropic",
-      "definition": "Anthropic 的 Claude 系列模型、Claude Code 更新，以及安全研究与公司动向。"
+      "entityId": "ecb",
+      "aliases": ["ECB", "拉加德"],
+      "definition": "欧洲央行的利率决议、购债计划与欧元区货币政策动态。"
     },
     {
-      "slug": "google",
-      "name": "Google / Gemini",
+      "slug": "pboc",
+      "name": "中国人民银行",
       "group": "company",
-      "entityId": "google",
-      "aliases": [
-        "DeepMind"
-      ],
-      "definition": "Google 与 DeepMind 的 Gemini 模型、Veo 视频生成、前沿研究与各条产品线的 AI 更新。"
+      "entityId": "pboc",
+      "definition": "人民银行的降准降息、公开市场操作、LPR 报价与人民币政策。"
     },
     {
-      "slug": "deepseek",
-      "name": "DeepSeek",
+      "slug": "world-gold-council",
+      "name": "世界黄金协会",
       "group": "company",
-      "entityId": "deepseek",
-      "definition": "DeepSeek（深度求索）的模型发布、开源权重、技术报告与 API 价格变化。"
+      "entityId": "world-gold-council",
+      "definition": "世界黄金协会的季度黄金需求趋势报告、央行购金统计与黄金市场研究。"
     },
     {
-      "slug": "qwen",
-      "name": "千问 Qwen",
+      "slug": "goldman-sachs",
+      "name": "高盛",
       "group": "company",
-      "entityId": "qwen",
-      "definition": "阿里千问 Qwen 系列的模型发布与开源更新，从旗舰大模型到能装进手机的小模型。"
+      "entityId": "goldman-sachs",
+      "definition": "高盛的市场展望、研报观点、业务调整与重大人事。"
     },
     {
-      "slug": "kimi",
-      "name": "月之暗面 / Kimi",
+      "slug": "blackrock",
+      "name": "贝莱德",
       "group": "company",
-      "entityId": "kimi",
-      "aliases": ["Kimi / 月之暗面"],
-      "definition": "月之暗面的 Kimi 产品更新、K 系列开源模型与长文本技术进展。"
+      "entityId": "blackrock",
+      "definition": "贝莱德与 iShares 的 ETF 动态、资金流向与掌门人观点。"
     },
     {
-      "slug": "minimax",
-      "name": "MiniMax",
+      "slug": "coinbase",
+      "name": "Coinbase",
       "group": "company",
-      "entityId": "minimax",
-      "definition": "MiniMax 的 M 系列大模型、语音与多模态能力，以及开源与商业化进展。"
+      "entityId": "coinbase",
+      "definition": "Coinbase 的财报、上币、监管互动与产品动态。"
     },
     {
-      "slug": "zhipu",
-      "name": "智谱 GLM",
+      "slug": "binance",
+      "name": "币安",
       "group": "company",
-      "entityId": "zhipu",
-      "definition": "智谱 GLM 系列模型的发布与开源更新，以及编程、推理能力和商业化进展。"
+      "entityId": "binance",
+      "definition": "币安的监管进展、上币下币、合规整改与平台动态。"
     },
     {
-      "slug": "xai",
-      "name": "xAI / Grok",
+      "slug": "tether",
+      "name": "Tether",
       "group": "company",
-      "entityId": "xai",
-      "definition": "马斯克旗下 xAI 的 Grok 模型更新、算力集群建设与 X 平台整合。"
+      "entityId": "tether",
+      "definition": "Tether（USDT）的储备报告、监管进展与稳定币市场动向。"
     },
     {
-      "slug": "meta",
-      "name": "Meta / Llama",
+      "slug": "strategy",
+      "name": "Strategy",
       "group": "company",
-      "entityId": "meta",
-      "definition": "Meta 的 Llama 与 Muse 系列模型、超级智能实验室与 Meta AI 产品。"
+      "entityId": "strategy",
+      "aliases": ["MicroStrategy", "MSTR"],
+      "definition": "Strategy（原 MicroStrategy）的比特币持仓、发债购币与股价联动。"
     },
     {
-      "slug": "microsoft",
-      "name": "Microsoft / Copilot",
-      "group": "company",
-      "entityId": "microsoft",
-      "definition": "微软的 Copilot 系列产品、Azure AI 云服务，以及与 OpenAI 的合作动向。"
-    },
-    {
-      "slug": "nvidia",
-      "name": "NVIDIA 英伟达",
-      "group": "company",
-      "entityId": "nvidia",
-      "definition": "英伟达的 GPU 新品、CUDA 软件生态、机器人平台与 AI 算力供需。"
-    },
-    {
-      "slug": "hugging-face",
-      "name": "Hugging Face",
-      "group": "company",
-      "entityId": "hugging-face",
-      "definition": "Hugging Face 社区的热门开源模型、数据集、工具与榜单变化。"
-    },
-    {
-      "slug": "cursor",
-      "name": "Cursor",
-      "group": "company",
-      "entityId": "cursor",
-      "definition": "Cursor（Anysphere）的编辑器与编码 Agent 更新、自研模型与定价变化。"
-    },
-    {
-      "slug": "openrouter",
-      "name": "OpenRouter",
-      "group": "company",
-      "entityId": "openrouter",
-      "definition": "OpenRouter 平台的新模型上架、价格变化与开发者调用量排行。"
-    },
-    {
-      "slug": "agent",
-      "name": "Agent 智能体",
+      "slug": "gold",
+      "name": "黄金",
       "group": "field",
       "tags": [
-        "Agent"
+        "黄金",
+        "央行购金"
       ],
-      "definition": "能自己拆解任务、调用工具、一步步把事办完的 AI 智能体：Claude Code、Manus 等应用，各家 Agent 框架与评测。"
+      "definition": "金价的行情与异动、各国央行购金、黄金 ETF 持仓、供需与矿业动态。"
     },
     {
-      "slug": "coding",
-      "name": "AI 编码",
+      "slug": "silver",
+      "name": "白银",
       "group": "field",
       "tags": [
-        "编码"
+        "白银"
       ],
-      "definition": "用 AI 写代码：编程助手、Vibe Coding、代码模型评测，以及开发方式的变化。"
+      "definition": "银价的行情与异动、工业需求变化与金银比的走向。"
     },
     {
-      "slug": "reasoning",
-      "name": "推理能力",
+      "slug": "oil",
+      "name": "原油",
       "group": "field",
       "tags": [
-        "推理"
+        "原油"
       ],
-      "definition": "让大模型先想再答的能力：思维链、推理模型，数学与逻辑评测上的突破和争议。"
+      "definition": "WTI 与布伦特原油的行情、OPEC+ 产量决定、库存与地缘供应变化。"
     },
     {
-      "slug": "multimodal",
-      "name": "多模态",
+      "slug": "copper",
+      "name": "铜与基本金属",
       "group": "field",
       "tags": [
-        "多模态"
+        "铜"
       ],
-      "definition": "文字之外的能力：看懂图片、图文混合理解、音视频输入输出的模型与产品进展。"
+      "definition": "铜、铝等基本金属的行情、库存、矿业供给与制造业需求变化。"
     },
     {
-      "slug": "image-gen",
-      "name": "图像生成",
+      "slug": "bitcoin",
+      "name": "比特币",
       "group": "field",
       "tags": [
-        "图像生成"
+        "比特币",
+        "减半/矿业"
       ],
-      "definition": "AI 画图与修图：文生图模型更新、图像编辑能力与创作工具。"
+      "definition": "比特币的行情与异动、ETF 资金流、减半与矿业、链上数据与大户动向。"
     },
     {
-      "slug": "video",
-      "name": "AI 视频",
+      "slug": "ethereum",
+      "name": "以太坊",
       "group": "field",
       "tags": [
-        "视频"
+        "以太坊"
       ],
-      "definition": "AI 生成和理解视频：文生视频模型、视频编辑工具，以及影视创作的新做法。"
+      "definition": "以太坊的行情、升级路线、质押与 Layer2 生态动态。"
     },
     {
-      "slug": "voice",
-      "name": "语音与音频",
+      "slug": "stablecoin",
+      "name": "稳定币",
       "group": "field",
       "tags": [
-        "语音"
+        "稳定币"
       ],
-      "definition": "AI 语音与音频：语音合成、实时语音对话、音乐生成与音频理解的模型与产品。"
+      "definition": "USDT、USDC 等稳定币的监管、储备与市场动态，以及全球稳定币立法。"
     },
     {
-      "slug": "embodied",
-      "name": "具身智能",
+      "slug": "rates",
+      "name": "利率与降息",
       "group": "field",
       "tags": [
-        "具身智能"
+        "利率",
+        "美联储"
       ],
-      "definition": "装进机器人身体里的 AI：人形机器人、具身基础模型，以及在真实环境里动手干活的能力。"
+      "definition": "全球主要央行的利率路径：加息降息预期、点阵图变化与市场定价的转向。"
     },
     {
-      "slug": "on-device",
-      "name": "端侧 AI",
+      "slug": "inflation",
+      "name": "通胀数据",
       "group": "field",
       "tags": [
-        "端侧"
+        "通胀"
       ],
-      "definition": "直接跑在手机、电脑等设备上的 AI：小模型、在本机运行模型的工具与端侧芯片。"
+      "definition": "CPI、PPI、PCE 等通胀数据的发布、修正与解读，以及通胀预期的变化。"
     },
     {
-      "slug": "open-source",
-      "name": "开源生态",
+      "slug": "crypto-regulation",
+      "name": "加密监管",
       "group": "field",
       "tags": [
-        "开源生态",
-        "开源/仓库"
+        "加密监管"
       ],
-      "definition": "开放权重、能下载下来自己部署的模型，开源框架与 GitHub 上爆火的 AI 项目。"
+      "definition": "各国对加密资产的监管、立法与执法：SEC/CFTC 动态、牌照与合规进展。"
     },
     {
-      "slug": "engineering",
-      "name": "部署工程",
+      "slug": "etf-funds",
+      "name": "ETF 与基金",
       "group": "field",
       "tags": [
-        "部署/工程"
+        "ETF/基金"
       ],
-      "definition": "怎么把模型跑得更快更省钱：推理加速、显存与成本、服务部署与基础设施选型。"
+      "definition": "黄金 ETF、比特币 ETF 与主要基金的申赎、资金流向与发行动态。"
     },
     {
-      "slug": "data-training",
-      "name": "数据与训练",
+      "slug": "geopolitics",
+      "name": "地缘与避险",
       "group": "field",
       "tags": [
-        "数据/训练"
+        "地缘政治"
       ],
-      "definition": "大模型是怎么练出来的：数据集构建、合成数据、预训练与后训练方法、算力与训练成本。"
+      "definition": "影响市场的地缘事件：冲突、制裁、贸易摩擦与避险情绪的变化。"
     },
     {
-      "slug": "safety",
-      "name": "安全对齐",
+      "slug": "us-equities",
+      "name": "美股",
       "group": "field",
       "tags": [
-        "安全/对齐"
+        "美股"
       ],
-      "definition": "让 AI 可控、可信、不被滥用：越狱与防御、模型行为研究、安全评测与治理框架。"
+      "definition": "美股大盘与板块的表现、财报季、重要个股与市场结构变化。"
     },
     {
-      "slug": "mcp",
-      "name": "MCP 与工具调用",
+      "slug": "cn-equities",
+      "name": "A股与中概",
       "group": "field",
       "tags": [
-        "MCP/工具调用"
+        "A股/中概"
       ],
-      "definition": "让 AI 连上外部软件和数据：MCP 协议、function calling 工具调用与各类工具集成。"
+      "definition": "A 股与港股的大事、政策与资金动向，以及中概股在美港股的表现。"
     },
     {
-      "slug": "model-releases",
-      "name": "模型发布",
+      "slug": "fx",
+      "name": "汇率",
+      "group": "field",
+      "tags": [
+        "汇率"
+      ],
+      "definition": "美元指数、人民币、日元与主要货币对的走势与央行干预。"
+    },
+    {
+      "slug": "data-releases",
+      "name": "数据发布",
       "group": "genre",
       "tags": [
-        "模型发布"
+        "数据发布"
       ],
-      "definition": "各家新模型的发布、开源与迭代：旗舰更新、开源权重放出、能力与价格变化。"
-    },
-    {
-      "slug": "product-updates",
-      "name": "产品更新",
-      "group": "genre",
-      "tags": [
-        "产品更新"
-      ],
-      "definition": "AI 产品与应用的功能上新、改版与商业化——谁家的产品变强了、变贵了、能用了。"
-    },
-    {
-      "slug": "papers",
-      "name": "论文研究",
-      "group": "genre",
-      "tags": [
-        "论文/研究"
-      ],
-      "definition": "值得读的 AI 论文与研究成果：架构创新、训练方法、能力测量与理论进展。"
-    },
-    {
-      "slug": "benchmarks",
-      "name": "评测基准",
-      "group": "genre",
-      "tags": [
-        "评测/基准"
-      ],
-      "definition": "模型到底谁更强：Benchmark 评测成绩、评测方法的争议与排行榜变化。"
-    },
-    {
-      "slug": "tutorials",
-      "name": "教程实践",
-      "group": "genre",
-      "tags": [
-        "教程/实践"
-      ],
-      "definition": "拿来就能用的实操内容：提示词技巧、工作流搭建、工具用法与踩坑经验。"
-    },
-    {
-      "slug": "opinions",
-      "name": "大佬观点",
-      "group": "genre",
-      "tags": [
-        "大佬观点"
-      ],
-      "definition": "行业关键人物在想什么：创始人访谈、研究者论战与投资人判断。"
-    },
-    {
-      "slug": "trends",
-      "name": "现象与趋势",
-      "group": "genre",
-      "tags": [
-        "现象/趋势"
-      ],
-      "definition": "AI 正在改变什么：大家怎么用 AI、新能力的出现、对社会与市场格局的影响。"
-    },
-    {
-      "slug": "industry",
-      "name": "行业动态",
-      "group": "genre",
-      "tags": [
-        "行业动态"
-      ],
-      "definition": "AI 圈的商业大事：融资并购、人事变动、合作与竞争、政策与市场变化。"
+      "definition": "CPI、非农、GDP、利率决议等官方数据的正式发布，以及与预期偏离的解读。"
     },
     {
       "slug": "policy",
@@ -332,7 +244,43 @@
       "tags": [
         "政策/监管"
       ],
-      "definition": "AI 相关的政策法规与政府监管：立法进展、出口管制与全球治理。"
+      "definition": "财政政策、金融监管、立法与执法：从关税到牌照的一切政策落地。"
+    },
+    {
+      "slug": "market-moves",
+      "name": "行情异动",
+      "group": "genre",
+      "tags": [
+        "市场异动"
+      ],
+      "definition": "创纪录的新高新低、单日剧烈波动与异常行情的记录与解读。"
+    },
+    {
+      "slug": "institution-news",
+      "name": "机构动态",
+      "group": "genre",
+      "tags": [
+        "机构动态"
+      ],
+      "definition": "投行、基金、交易所与矿业公司的财报、人事、并购与业务大事。"
+    },
+    {
+      "slug": "analysis",
+      "name": "观点分析",
+      "group": "genre",
+      "tags": [
+        "观点/分析"
+      ],
+      "definition": "值得读的市场分析：机构研判、复盘与访谈，逻辑和数据都摆得清楚。"
+    },
+    {
+      "slug": "tutorials",
+      "name": "教程科普",
+      "group": "genre",
+      "tags": [
+        "教程/科普"
+      ],
+      "definition": "拿来就能用的方法：指标怎么读、数据怎么查、新手怎么上手。"
     }
   ]
 }
