@@ -20,16 +20,16 @@ export const EDITION_WHEN = {
 
 export const SITE = {
   /** 站名：导航、页面标题、分享图、RSS、MCP、后台都用它。 */
-  name: "FinHOT",
+  name: "GoldHOT",
   /**
-   * 行业词：拼进默认说法里，比如“财经日报”“财经动态”。
-   * 改成“法律”“HR”“黄金”之类，页面上就会变成“法律日报”“法律动态”。
+   * 行业词：拼进默认说法里，比如“黄金日报”“黄金动态”。
+   * 改成“法律”“HR”之类，页面上就会变成“法律日报”“法律动态”。
    */
-  subject: "财经",
+  subject: "黄金",
   /** 首页的完整标题（浏览器标签、搜索结果）。 */
-  homeTitle: "FinHOT — 财经热点 · 宏观、贵金属与加密 · 每日精选与日报",
+  homeTitle: "GoldHOT — 黄金热点 · 行情、宏观与央行 · 每日精选与日报",
   /** 主题目录页（/topics）的标题。 */
-  topicsTitle: "财经主题：机构与央行、市场方向、内容形态的最新动态",
+  topicsTitle: "黄金主题：机构与央行、市场方向、内容形态的最新动态",
   /** 反馈表单输入框里的示例。 */
   feedbackExample: "例如：我在搜索某个关键词时遇到……我原本想……",
   /** 反馈页标题下面的一句话。 */
@@ -37,13 +37,13 @@ export const SITE = {
   /** 反馈表单邮箱框里的提示。 */
   feedbackEmailHint: "留下邮箱，我们可以回信联系你",
   /** 一句话介绍：搜索引擎、分享卡片、RSS、llms.txt 会用。 */
-  description: `从一批财经信源里挑出值得看的动态，把同一件事的多篇报道归到一起，${EDITION_WHEN.daily} 出一份日报。`,
+  description: `从一批黄金信源里挑出值得看的动态，把同一件事的多篇报道归到一起，${EDITION_WHEN.daily} 出一份日报。`,
   /** llms.txt 里一句话介绍下面的一段详细介绍（选填）。 */
   llmsIntro: null as string | null,
   /** 一行小字：分享图、海报下方。 */
-  tagline: "值得关注的财经动态：宏观、贵金属与加密",
+  tagline: "值得关注的黄金动态：行情、宏观与机构观点",
   /** 搜索引擎读到的关键词（首页结构化数据）。 */
-  keywords: ["财经资讯", "黄金行情", "宏观政策", "加密货币", "财经日报"] as string[],
+  keywords: ["黄金资讯", "金价行情", "黄金日报", "央行购金", "伦敦金"] as string[],
   /**
    * 搜索引擎站长平台的网站验证（选填）：meta 名 → 平台给的验证码，放在首页的 head 里。
    * 比如 "baidu-site-verification": "codeva-…"、"msvalidate.01": "…"。验证通过后也要留着，平台会定期复查。
@@ -58,15 +58,15 @@ export const SITE = {
   /** 标准图标（favicon.ico、icon.png、icon-192.png、apple-icon.png、logo.svg）以外也放在网站根目录的图标，site/brand/ 里的文件名（选填）；manifest.webmanifest 或外站引用了它们时用。 */
   rootIcons: [] as string[],
   /**
-   * MCP 工具名的前缀（小写字母、数字、下划线），工具会叫 finhot_get_latest、finhot_search……
+   * MCP 工具名的前缀（小写字母、数字、下划线），工具会叫 goldhot_get_latest、goldhot_search……
    * 已经有人接入后就不要再改。
    */
-  mcpPrefix: "finhot",
+  mcpPrefix: "goldhot",
   /**
    * 公开接口（MCP、OpenAPI、llms.txt）的版本号，只升不降。
    * 改了接口里已有的字段或含义时升主版本，并在部署说明里写清。
    */
-  interfaceVersion: "4.0.0",
+  interfaceVersion: "5.0.0",
   /** 对外联系邮箱（选填）：llms.txt 和给 Agent 的使用说明里会写。 */
   contactEmail: null as string | null,
   /** 关于页底部的一行小字（选填）。 */
@@ -81,12 +81,12 @@ export const SITE = {
   poweredBy: { name: "AIHOT", url: "https://aihot.news" } as { name: string; url: string } | null,
   /** 结构化数据里的网站运营者（搜索引擎用）。 */
   organization: {
-    name: "FinHOT",
+    name: "GoldHOT",
     /** 创始人（选填）。 */
     founder: null as Founder | null,
   },
   /** 抓取信源时报上的名字和版本（User-Agent 里用），不要冒用别的站。 */
-  crawlerName: "FinHOTBot/1.0",
+  crawlerName: "GoldHOTBot/1.0",
 } as const;
 
 /** 使用规则和隐私说明两页（正文在 pages/ 里）。 */
@@ -154,15 +154,15 @@ export const ABOUT = {
   /** 页面描述（搜索结果、分享卡片）。 */
   description: `关于 ${SITE.name}：${SITE.description}`,
   /** 大标题：第一行正常颜色，第二行强调色。 */
-  headline: ["宏观和市场的每天都有新动静，", "值得看的，只有几条。"] as [string, string],
+  headline: ["金价每天都有新动静，", "值得看的，只有几条。"] as [string, string],
   /** 标题下面的一段话。{sources} 会换成实时的信源数（两边自动加空格，所以 {sources} 两边不写空格）；统计没取到时换成 sourcesFallback。 */
   lead: `${SITE.name} 替你盯着{sources}个信源：抓取、归并、打分、精选，${EDITION_WHEN.daily} 出一份日报。免费，不用注册。`,
   sourcesFallback: "十几",
   /** 信源河动画下面的四个环节。 */
   steps: {
-    collect: "央行、统计机构、行情媒体和评论人的订阅源都在看；更新越勤的源看得越勤，最快 15 分钟看一次。",
+    collect: "央行、世界黄金协会、行情媒体和投行的订阅源都在看；更新越勤的源看得越勤，最快 15 分钟看一次。",
     store: "抓到的都存下来，同一件事的报道归到一起，热点榜就是从这里算出来的。",
-    select: `模型先看是不是这个行业的事、有没有实际信息，再写中文标题、摘要和${ITEM_COPY.reasonLabel}；荐股软文和重复转发进不来。`,
+    select: `模型先看是不是这个行业的事、有没有实际信息，再写中文标题、摘要和${ITEM_COPY.reasonLabel}；荐金软文和重复转发进不来。`,
     publish: `${EDITION_WHEN.daily} 出日报，${EDITION_WHEN.weekly} 出周报，${EDITION_WHEN.monthly} 出月报。`,
   },
   /**
@@ -196,7 +196,7 @@ export const ADMIN = {
 /** Agent 接入页的示例。 */
 export const AGENT = {
   /** MCP 工具表里“搜索”一行：能搜什么、可以怎么问。 */
-  search: { scope: "按机构、市场、商品或话题搜最近 7 天", ask: "黄金最近有什么动静？" },
+  search: { scope: "按机构、市场、品种或话题搜最近 7 天", ask: "金价最近为什么波动？" },
 };
 
 /** 日报、周报、月报版面上的说法。 */
@@ -212,7 +212,7 @@ export const REPORTS = {
     monthly: subjectAfter("每月", "行业盘点"),
   },
   /**
-   * 一期里的一条怎么称呼（“4 件大事”）：没有头条时的标题（“这一天的 4 件 AI 大事”）、报头和往期目录的条数、
+   * 一期里的一条怎么称呼（“4 件大事”）：没有头条时的标题（“这一天的 4 件黄金大事”）、报头和往期目录的条数、
    * 周报月报没有总述时的那句话，以及订阅说明里的“按栏目分好的大事”都用它。
    */
   entry: { measure: "件", noun: "大事" },

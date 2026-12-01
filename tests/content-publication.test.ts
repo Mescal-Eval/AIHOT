@@ -32,7 +32,7 @@ const provider = await stub(async (_hit, req) => {
     hold.entered.open();
     await hold.release.promise;
   }
-  return { id: "local", choices: [{ message: { content: JSON.stringify({ title: "Coinbase 上线 Base", digest: "Base 的转账可用，但每笔交易仍然消耗 gas。", latest: "模型生成的无关最新进展不得使用" }) } }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } };
+  return { id: "local", choices: [{ message: { content: JSON.stringify({ title: "上金所发布上海金", digest: "上海金的报价可用，但每笔交易仍然消耗 gas。", latest: "模型生成的无关最新进展不得使用" }) } }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } };
 });
 process.env.DEEPSEEK_BASE_URL = `${provider.url}/v1`;
 process.env.DEEPSEEK_API_KEY = "test-key";
@@ -44,10 +44,10 @@ async function source(suffix: string, tier: string, owner: string | null = null,
     VALUES (${id},${suffix},'rss',${tier},'editorial',${owner},${sql.json(role ? { publisherRole: role } : {})},'2100-01-01')`;
   return id;
 }
-async function story(title = "Coinbase 上线 Base") {
+async function story(title = "上金所发布上海金") {
   const [s] = await sql`INSERT INTO stories (public_id,title,first_report_at,latest_at) VALUES (${randomUUID()},${title},${at(100)},${at(0)}) RETURNING id, public_id`;
   const [f] = await sql`INSERT INTO facts (public_id,story_id,title,subject,action,object,conditions)
-    VALUES (${`f-${randomUUID()}`},${s!.id},${title},'Coinbase','上线','Base','每笔转账消耗 gas') RETURNING id, public_id`;
+    VALUES (${`f-${randomUUID()}`},${s!.id},${title},'上金所','发布','上海金','每笔转账消耗 gas') RETURNING id, public_id`;
   return { storyId: Number(s!.id), storyPublicId: s!.public_id as string, factId: Number(f!.id), factPublicId: f!.public_id as string };
 }
 async function report(sourceId: string, group: Awaited<ReturnType<typeof story>>, opts: { title: string; hours: number; selected?: boolean; score?: number; role?: string }) {
@@ -67,36 +67,36 @@ async function report(sourceId: string, group: Awaited<ReturnType<typeof story>>
 }
 
 test("source tier and event ownership are separate; mentions of an entity do not establish authority", () => {
-  const row = { body_mode: "full" as const, score: 70, timeline_at: now, source_tier: "T2", publisher_role: null, owner_entity_id: null, fact_subject: "Coinbase" };
-  const org = { ...row, source_tier: "T1_5", publisher_role: "organization", owner_entity_id: "coinbase", score: 60 };
+  const row = { body_mode: "full" as const, score: 70, timeline_at: now, source_tier: "T2", publisher_role: null, owner_entity_id: null, fact_subject: "上金所" };
+  const org = { ...row, source_tier: "T1_5", publisher_role: "organization", owner_entity_id: "sge", score: 60 };
   const person = { ...org, publisher_role: "person", score: 90 };
   assert.equal(pickRepresentative([person, org]), org);
   const first = { ...row, source_tier: "T1", score: 40, first_party: false };
   assert.equal(pickRepresentative([org, first]), first, "T1 does not depend on the first_party flag");
-  for (const subject of [null, "Bitfarms", "Coinbase合作伙伴", "Levi (@levi)"]) {
+  for (const subject of [null, "纽蒙特", "上金所合作伙伴", "Levi (@levi)"]) {
     assert.equal(representativePriority({ ...org, fact_subject: subject }), 3, String(subject));
   }
-  assert.equal(representativePriority({ ...org, fact_subject: "Base" }), 1, "exact configured product alias");
-  assert.equal(representativePriority({ ...org, fact_subject: "Coinbase / 币安" }), 1, "explicit co-subject list");
+  assert.equal(representativePriority({ ...org, fact_subject: "上海金" }), 1, "exact configured product alias");
+  assert.equal(representativePriority({ ...org, fact_subject: "上金所 / LBMA" }), 1, "explicit co-subject list");
   assert.equal(representativePriority({ ...org, owner_entity_id: "federal-reserve", fact_subject: "FOMC" }), 1, "the institution under another of its own names");
   assert.equal(representativePriority({ ...org, owner_entity_id: "imf", fact_subject: "BLS + IMF" }), 1);
   assert.equal(representativePriority({ ...org, owner_entity_id: "federal-reserve", fact_subject: "Federal Open Market Committee" }), 1, "the Fed under its full committee name");
   assert.equal(representativePriority({ ...org, owner_entity_id: "blackrock", fact_subject: "iShares" }), 1, "BlackRock's fund brand");
-  assert.equal(representativePriority({ ...org, owner_entity_id: "strategy", fact_subject: "MSTR" }), 1, "Strategy's ticker name");
-  assert.equal(representativePriority({ ...org, fact_subject: "Coinbase + " }), 3, "incomplete subject list is not evidence");
+  assert.equal(representativePriority({ ...org, owner_entity_id: "jpmorgan", fact_subject: "摩根" }), 1, "JPMorgan's short name");
+  assert.equal(representativePriority({ ...org, fact_subject: "上金所 + " }), 3, "incomplete subject list is not evidence");
   assert.equal(representativePriority({ ...org, owner_entity_id: null }), 3);
   assert.equal(representativePriority({ ...org, owner_entity_id: "unregistered-org", fact_subject: "unregistered-org" }), 3, "equal unknown strings are not verified identity");
-  assert.equal(representativePriority({ ...org, fact_subject: "Coinbase + unregistered-org" }), 3, "an unrecognized co-subject is not silently accepted");
+  assert.equal(representativePriority({ ...org, fact_subject: "上金所 + unregistered-org" }), 3, "an unrecognized co-subject is not silently accepted");
   assert.equal(representativePriority({ ...row, first_party: true } as typeof row), 3, "the first_party flag never elevates a source");
 });
 
 test("mentions cannot choose a timeline origin, anchor, representative, or a latest-progress link", async () => {
-  const organization = await source("organization", "T1_5", "coinbase", "organization");
+  const organization = await source("organization", "T1_5", "sge", "organization");
   const media = await source("media", "T2");
   const t1 = await source("t1", "T1");
   const g = await story();
-  const official = await report(organization, g, { title: "Base 正式上线", hours: 3, score: 65 });
-  const latest = await report(media, g, { title: "Base 后续更新", hours: 2, score: 90 });
+  const official = await report(organization, g, { title: "上海金正式发布", hours: 3, score: 65 });
+  const latest = await report(media, g, { title: "上海金后续调整", hours: 2, score: 90 });
   const earlyMention = await report(t1, g, { title: "EARLY ROUNDUP", hours: 90, role: "mention" });
   const lateMention = await report(t1, g, { title: "LATEST ROUNDUP", hours: 1, role: "mention" });
   await report(t1, g, { title: "未入选官网稿", hours: 4, selected: false, score: 30 });
@@ -113,7 +113,7 @@ test("mentions cannot choose a timeline origin, anchor, representative, or a lat
   assert.equal(detail.developments[0]!.representative.id, official, "unselected T1 cannot enter the selected representative pool");
   assert.equal(detail.firstReportAt, at(4).toISOString());
   assert.deepEqual(detail.latestReport, { id: latest });
-  assert.equal(detail.latest, "Base 后续更新");
+  assert.equal(detail.latest, "上海金后续调整");
   assert.equal(detail.officialReports.length, 1, "only tier T1 has the first-party label");
   assert.equal(detail.developments[0]!.representative.source.firstParty, false);
   const edition = await candidates(at(100), now);
@@ -123,7 +123,7 @@ test("mentions cannot choose a timeline origin, anchor, representative, or a lat
   await sql`UPDATE publications SET visibility='withdrawn' WHERE article_id=${latest}`;
   const after = (await loadStoryDetail(g.storyId, now))!;
   assert.equal(after.latestReport!.id, official);
-  assert.equal(after.latest, "Base 正式上线");
+  assert.equal(after.latest, "上海金正式发布");
   assert.equal((await v1Story(g.storyId))!.story.latest, after.latest);
   const firstParty = await loadTimeline({ ...q, channel: "firstParty" });
   assert.ok(!firstParty.cards.some(c => c.item.id === official), "a stale true projection flag cannot put T1_5 into first-party channel");
@@ -340,23 +340,23 @@ test("the hot board shows an event under its own title, linked to the fact most 
   const s = await source("hot", "T2");
   const official = await source("hot-official", "T1");
   const other = await source("hot-other", "T2");
-  const g = await story("Coinbase 上线 Base");
-  const fact = async (title: string) => Number((await sql`INSERT INTO facts (public_id,story_id,title,subject) VALUES (${`f-${randomUUID()}`},${g.storyId},${title},'Coinbase') RETURNING id`)[0]!.id);
+  const g = await story("上金所发布上海金");
+  const fact = async (title: string) => Number((await sql`INSERT INTO facts (public_id,story_id,title,subject) VALUES (${`f-${randomUUID()}`},${g.storyId},${title},'上金所') RETURNING id`)[0]!.id);
   // A leak opens the story and a single follow-up scores highest; the launch is what two sources report.
-  const leak = await report(s, { ...g, factId: await fact("Coinbase 新功能曝光") }, { title: "发布前的爆料", hours: 30, score: 99 });
-  const media = await report(s, g, { title: "Base 媒体报道", hours: 4, score: 90 });
-  const blog = await report(official, g, { title: "Base 官网发布", hours: 3, score: 60 });
-  const followUp = await report(other, { ...g, factId: await fact("Base 生态新进展") }, { title: "生态 高分报道", hours: 2, score: 99 });
+  const leak = await report(s, { ...g, factId: await fact("上金所新机制曝光") }, { title: "发布前的爆料", hours: 30, score: 99 });
+  const media = await report(s, g, { title: "上海金媒体报道", hours: 4, score: 90 });
+  const blog = await report(official, g, { title: "上金所官网发布", hours: 3, score: 60 });
+  const followUp = await report(other, { ...g, factId: await fact("上海金交易新进展") }, { title: "生态 高分报道", hours: 2, score: 99 });
   for (const [i, id] of [leak, media, blog, followUp].entries()) await sql`INSERT INTO story_signals (story_id,article_id,source_id,participant_key,kind,observed_at)
     VALUES (${g.storyId},${id},(SELECT source_id FROM articles WHERE id=${id}),${`${key}-participant-${i}`},'editorial',${at(1)})`;
   await computeHotRanking(now);
   const entry = (await latestHotRanking())!.entries.find(e => e.storyId === g.storyId)!;
   assert.ok(entry);
-  assert.equal(entry.title, "Coinbase 上线 Base");
+  assert.equal(entry.title, "上金所发布上海金");
   assert.equal(entry.representativeItemId, blog, "the launch's first-party report, not the earlier leak or a later high score");
   assert.equal(entry.participantCount, 3, "heat still counts each source once");
-  await sql`UPDATE stories SET title='Coinbase 发布 L2 网络 Base' WHERE id=${g.storyId}`;
-  assert.equal((await latestHotRanking())!.entries.find(e => e.storyId === g.storyId)!.title, "Coinbase 发布 L2 网络 Base", "a retitled event shows at once");
+  await sql`UPDATE stories SET title='上金所调整上海金机制' WHERE id=${g.storyId}`;
+  assert.equal((await latestHotRanking())!.entries.find(e => e.storyId === g.storyId)!.title, "上金所调整上海金机制", "a retitled event shows at once");
   await sql`UPDATE fact_articles SET role='mention' WHERE article_id=${blog}`;
   assert.ok(!(await latestHotRanking())!.entries.some(e => e.storyId === g.storyId), "regrouped or mention-only representatives leave cached rankings immediately");
 });
@@ -387,9 +387,9 @@ test("hot exits date latest progress by current event evidence after a withdrawa
 
 test("an editor moves a report into the fact it repeats: no false development remains and the membership is the editor's", async () => {
   const s = await source("move", "T1");
-  const g = await story("Coinbase 发布 Base 主网");
-  const launch = await report(s, g, { title: "Base 主网官网发布", hours: 6 });
-  const [dup] = await sql`INSERT INTO facts (public_id,story_id,title,subject) VALUES (${`f-${randomUUID()}`},${g.storyId},'Coinbase发布Base主网公告','Coinbase') RETURNING id`;
+  const g = await story("上金所发布上海金定盘");
+  const launch = await report(s, g, { title: "上海金定盘官网发布", hours: 6 });
+  const [dup] = await sql`INSERT INTO facts (public_id,story_id,title,subject) VALUES (${`f-${randomUUID()}`},${g.storyId},'上金所发布上海金定盘公告','上金所') RETURNING id`;
   const repost = await report(s, { ...g, factId: Number(dup!.id) }, { title: "官方线程里的重复发布", hours: 1 });
   await sql`INSERT INTO story_signals (story_id,article_id,source_id,participant_key,kind,observed_at) VALUES (${g.storyId},${repost},${s},${`source:${s}`},'editorial',${at(1)})`;
   // Moving re-derives the publication from its analysis, which carries no test tag: read the unfiltered timeline.
@@ -410,7 +410,7 @@ test("an in-flight digest cannot overwrite an editor revision or a merge, and it
   const s = await source('digest-concurrency', 'T1');
   for (const merge of [false, true]) {
     const g = await story();
-    await report(s, g, {title:'Base 的同一条真实报道',hours:1});
+    await report(s, g, {title:'上海金的同一条真实报道',hours:1});
     const target = merge ? await story('人工合并目标') : null;
     const entered = gate(), release = gate();
     digestHold = {entered,release};

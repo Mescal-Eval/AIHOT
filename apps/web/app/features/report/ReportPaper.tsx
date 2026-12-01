@@ -22,7 +22,11 @@ import { Nameplate } from "./Nameplate";
 import { IssueDots } from "./IssueDots";
 import { Picture } from "../../components/ui/Picture";
 import { monthDay } from "../../lib/format.ts";
+import { loadParts } from "../../site-modules";
 import { EDITION, MOTTO, dateLine, dateMark, headline, metricItems, neighbourLabel, reportPath, shortDay } from "./format";
+
+// The modules' daily-report blocks (WebModule.report), loaded with the paper like the topic page's parts are.
+const REPORT_PARTS = await loadParts((m) => m.report);
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const keyOf = (c: ReportCitation) => c.itemId ?? c.title;
@@ -486,6 +490,9 @@ export function reportOutline(report: ReportDetail): OutlineEntry[] {
 
 export function ReportPaper({ report, index }: { report: ReportDetail; index: ReportNavigationEntry[] }) {
   const daily = report.kind === "daily";
+  const moduleBlocks = REPORT_PARTS.map(({ name, part }) => (
+    <part.Block key={name} kind={report.kind} edition={report.key} />
+  ));
   const leadStory = leadStoryOf(report);
   const pages = pagesOf(report, leadStory);
   const count = pages.reduce((sum, p) => sum + p.items.length, 0) + (leadStory ? 1 : 0);
@@ -503,6 +510,7 @@ export function ReportPaper({ report, index }: { report: ReportDetail; index: Re
     <Linked.Provider value={linked}>
     <article className="@container [overflow-wrap:anywhere]">
       <Masthead report={report} index={index} quiet={quiet} />
+      {daily && moduleBlocks.length > 0 && !quiet && moduleBlocks}
       {quiet ? (
         report.lead && <QuietFront lead={report.lead} />
       ) : (

@@ -17,7 +17,7 @@ before(async () => {
 });
 
 async function add(suffix: string, direct: string, body: string, options: {
-  title?: string; age?: number; channel?: "news" | "x"; category?: "macro" | "crypto"; tags?: string[];
+  title?: string; age?: number; channel?: "news" | "x"; category?: "macro" | "price"; tags?: string[];
   visibility?: string; eligible?: boolean; future?: boolean; noSearchRow?: boolean;
 } = {}) {
   const at = new Date(+now - (options.age ?? 60) * 1000);
@@ -50,24 +50,24 @@ test("short and multi-term relevance keep cross-field AND and deterministic scor
 });
 
 test("company relevance retains tag-only candidates, boosts and unique totals", async () => {
-  await add("company-both", "coinbase", "coinbase", { title: "Coinbase", tags: ["entity:coinbase"], age: 100 });
-  await add("company-tag", "", "", { tags: ["entity:coinbase"], noSearchRow: true, age: 1 });
-  await add("company-text", "coinbase qy", "coinbase", { title: "Coinbase", age: 60 });
-  await add("company-low", "coinbase", "", { age: 1 });
-  await add("company-withdrawn", "coinbase", "coinbase", { tags: ["entity:coinbase"], visibility: "withdrawn" });
-  const company = await loadPool(query("Coinbase"));
+  await add("company-both", "上金所", "上金所", { title: "上金所", tags: ["entity:sge"], age: 100 });
+  await add("company-tag", "", "", { tags: ["entity:sge"], noSearchRow: true, age: 1 });
+  await add("company-text", "上金所 qy", "上金所", { title: "上金所", age: 60 });
+  await add("company-low", "上金所", "", { age: 1 });
+  await add("company-withdrawn", "上金所", "上金所", { tags: ["entity:sge"], visibility: "withdrawn" });
+  const company = await loadPool(query("上金所"));
   assert.deepEqual(company.items.map(item => item.id), ["company-both", "company-tag", "company-text", "company-low"].map(id));
   assert.equal(company.total, 4, "the text-and-tag candidate counts once");
-  const multi = await loadPool(query("coinbase qy"));
+  const multi = await loadPool(query("上金所 qy"));
   assert.deepEqual(multi.items.map(item => item.id), [id("company-text")], "only the whole company alias expands the candidates");
 });
 
 test("relevance retains combined filters and literal LIKE characters", async () => {
-  await add("filtered", "uv", "uv", { channel: "x", category: "crypto", tags: [T] });
-  await add("wrong-channel", "uv", "uv", { category: "crypto", tags: [T] });
+  await add("filtered", "uv", "uv", { channel: "x", category: "price", tags: [T] });
+  await add("wrong-channel", "uv", "uv", { category: "price", tags: [T] });
   await add("wrong-category", "uv", "uv", { channel: "x", tags: [T] });
-  await add("wrong-tag", "uv", "uv", { channel: "x", category: "crypto" });
-  const filtered = await loadPool({ ...query("uv"), channel: "x", category: "crypto", tag: T });
+  await add("wrong-tag", "uv", "uv", { channel: "x", category: "price" });
+  const filtered = await loadPool({ ...query("uv"), channel: "x", category: "price", tag: T });
   assert.deepEqual(filtered.items.map(item => item.id), [id("filtered")]);
   await add("literal", "qx%_\\z", "");
   await add("wildcard-lookalike", "qx-anything-z", "");
@@ -76,7 +76,7 @@ test("relevance retains combined filters and literal LIKE characters", async () 
 
 test("search terms split where Han meets a Latin word, not before digits", () => {
   assert.deepEqual(searchTerms("多模态RAG"), ["多模态", "rag"]);
-  assert.deepEqual(searchTerms("claude code更新 gpt-5 deepseek v4"), ["claude", "code", "更新", "gpt-5", "deepseek", "v4"]);
+  assert.deepEqual(searchTerms("fed 降息 au9999期金 美元指数 dxy"), ["fed", "降息", "au9999", "期金", "美元指数", "dxy"]);
   assert.deepEqual(searchTerms("v4版本"), ["v4", "版本"]);
   assert.deepEqual(searchTerms("10月"), ["10月"]);
 });

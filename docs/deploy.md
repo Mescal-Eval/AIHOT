@@ -62,6 +62,13 @@ MCP 默认接受 `SITE_URL` 的主机以及 `localhost`、`127.0.0.1`、`[::1]`�
 
 ### 更新
 
+**2026 年 12 月 1 日的站点改造（FinHOT → GoldHOT + 行情模块）**有 8 个数据库迁移（`0170`–`0177`，全部在 `modules/market/migrations/`），照下面的命令更新时 setup 会跑它们；都是新表，不动已有数据。这次改造是站点自己的改动，不是引擎同步。要注意的变化：
+
+- **站点身份与分类体系整体更换**：站名 GoldHOT，主题 `黄金`；分类换成 `price / macro / reserves / demand / views / analysis`，旧的分类 key（`macro/metals/commodities/crypto/markets/analysis` 体系里除宏观和解读外的四个）不再出现在 URL、分类 RSS 和公开 API 里，`/topics` 的 slug 也换了一批；MCP 工具前缀 `finhot` → `goldhot`（公开接口版本升到 5.0.0）。已接入的 Agent 和订阅要按新地址重新配置。
+- **行情模块 `modules/market/`**：外盘黄金实时报价面板（首页报价条与 `/market` 页）、关键点位信号、综合倾向，以及公开接口 `/api/v1/market/*`、`/feed/market.xml` 和 MCP 工具 `goldhot_get_market`、`goldhot_get_market_advisories`。报价默认用免费源（新浪、东方财富）；选配付费源填 `MARKET_DATA_PROVIDER`（`goldapi` 或 `metalsdev`）和 `MARKET_DATA_API_KEY`，走回执与预算熔断（后台“付费请求上限”里给 `market-data` 设限额）。轮询与信号任务挂在 `COLLECT_ENABLED` 下；信号与短评的推送走既有内容群（`FEISHU_/DINGTALK_CONTENT_PUSH_ENABLED`）。关键点信号由规则自动计算，仅供参不构成投资建议（条款页已加相应说明，上线前请再确认 `site/pages/terms.md`）。
+- **信源变更**：示范信源删掉 5 个加密货币源，新增华尔街见闻；`industry/sources.json` 里删掉的条目不会自动从库里删除，升级后在后台“信源”页手动停用它们。新增的官方信源（世界黄金协会、上金所等）如需跟进，在后台自行添加。
+- 主题页的旧 slug（如 `bitcoin`、`coinbase`）不再有页面；旧条目还在库里，按需在后台下线。
+
 **2026 年 10 月 31 日的引擎同步**有三个数据库迁移（`0090`–`0092`），照下面的命令更新时 setup 会跑它们：信源多一列可选的类别 `selection_class`，反馈多了 `kind`（类型）和 `idea`（归入的建议）两列，都可以为空，旧数据不用改。没有必填的新环境变量。要注意的变化：
 
 - **`industry/selection.ts` 多了 `classes` 和 `browseFloor`**，见 [精选与校准](selection.md#门槛industryselectionts)；自己改过这个文件的，合并时补上这两项，不补通不过类型检查。

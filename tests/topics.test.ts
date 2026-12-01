@@ -3,7 +3,7 @@
 // - an institution topic takes an article about another institution that only mentions it (several subjects,
 //   its name nowhere in the title), or drops one about it whose title names it in English, in another
 //   case, next to Chinese text, or only by a product (it is the article's only subject);
-// - a Latin name matches inside another word ("Tethering" is not Tether); a headline naming an institution
+// - a Latin name matches inside another word ("FedEx" is not the Fed); a headline naming an institution
 //   that is not a subject of the article gets in;
 // - a market-direction topic stops taking its tags;
 // - withdrawn or not yet released articles appear in a list or a count;
@@ -59,7 +59,7 @@ async function report(r: Report): Promise<string> {
   });
   await sql`UPDATE articles SET discovered_at = ${r.at}, timeline_at = ${r.at}, grouped_at = now() WHERE id = ${articleId}`;
   await sql`INSERT INTO analyses (article_id, input_revision, origin, relevance, category, title_zh, summary_zh, score, selected, subjects, tags)
-            VALUES (${articleId}, 1, 'rule', 'pass', ${r.category ?? "macro"}, ${r.title}, ${`摘要 ${n}`}, ${r.score ?? 80}, ${r.selected ?? true}, ${r.subjects ?? []}, ${[r.category === "markets" ? "市场异动" : r.category === "commodities" ? "大宗商品" : r.category === "metals" ? "贵金属" : r.category === "crypto" ? "加密货币" : r.category === "analysis" ? "观点/分析" : "数据发布", ...(r.tags ?? [])]})`;
+            VALUES (${articleId}, 1, 'rule', 'pass', ${r.category ?? "macro"}, ${r.title}, ${`摘要 ${n}`}, ${r.score ?? 80}, ${r.selected ?? true}, ${r.subjects ?? []}, ${[r.category === "price" ? "行情异动" : r.category === "reserves" ? "央行购金" : r.category === "demand" ? "实物供需" : r.category === "views" ? "机构动态" : r.category === "analysis" ? "观点/分析" : "数据发布", ...(r.tags ?? [])]})`;
   if (r.fact) await sql`INSERT INTO fact_articles (fact_id, article_id, role) VALUES (${r.fact}, ${articleId}, 'report')`;
   await publishArticle(articleId, { releasedAt: new Date(r.at.getTime() + 60_000) });
   return articleId;
@@ -92,26 +92,26 @@ async function members(slug: string): Promise<string[]> {
 }
 
 test("an institution topic takes the articles about it, not the ones that only mention it", async () => {
-  const about = await report({ at: hoursAgo(30), title: `Coinbase 上线新托管服务 ${T}`, subjects: ["coinbase"] });
-  const product = await report({ at: hoursAgo(31), title: `Coinbase 钱包新功能上线 ${T}`, subjects: ["coinbase"] });
-  const english = await report({ at: hoursAgo(32), title: `推出质押新品 ${T}`, originalTitle: `Coinbase launches a staking product ${T}`, subjects: ["coinbase", "binance"] });
-  const subpoena = await report({ at: hoursAgo(33), title: `SEC 向币安发出传票 ${T}`, subjects: ["binance", "coinbase", "imf"] });
-  const lowerCase = await report({ at: hoursAgo(34), title: `binance 公布新的储备报告 ${T}`, subjects: ["binance", "coinbase"] });
-  const pact = await report({ at: hoursAgo(35), title: `二十余家机构签署稳定币协议 ${T}`, subjects: ["binance", "coinbase", "federal-reserve"] });
-  const metadata = await report({ at: hoursAgo(36), title: `Tethering 标准发布，币安参与 ${T}`, subjects: ["tether", "binance"] });
-  const adjacent = await report({ at: hoursAgo(37), title: `发布Tether的储备报告 ${T}`, subjects: ["tether", "binance"] });
-  const headline = await report({ at: hoursAgo(38), title: `Coinbase 被一篇盘点提到 ${T}`, subjects: ["federal-reserve"] });
-  const agent = await report({ at: hoursAgo(39), title: `金价突破前高 ${T}`, tags: ["黄金"] });
+  const about = await report({ at: hoursAgo(30), title: `上金所上线新托管服务 ${T}`, subjects: ["sge"] });
+  const product = await report({ at: hoursAgo(31), title: `上金所交易新功能上线 ${T}`, subjects: ["sge"] });
+  const english = await report({ at: hoursAgo(32), title: `推出质押新品 ${T}`, originalTitle: `SGE launches a staking product ${T}`, subjects: ["sge", "lbma"] });
+  const subpoena = await report({ at: hoursAgo(33), title: `CFTC 向 LBMA 发出传票 ${T}`, subjects: ["lbma", "sge", "imf"] });
+  const lowerCase = await report({ at: hoursAgo(34), title: `lbma 公布新的储备报告 ${T}`, subjects: ["lbma", "sge"] });
+  const pact = await report({ at: hoursAgo(35), title: `二十余家机构签署黄金结算协议 ${T}`, subjects: ["lbma", "sge", "federal-reserve"] });
+  const metadata = await report({ at: hoursAgo(36), title: `FedEx 提价公告，LBMA 参与 ${T}`, subjects: ["federal-reserve", "lbma"] });
+  const adjacent = await report({ at: hoursAgo(37), title: `发布Fed的储备报告 ${T}`, subjects: ["federal-reserve", "lbma"] });
+  const headline = await report({ at: hoursAgo(38), title: `上金所被一篇盘点提到 ${T}`, subjects: ["federal-reserve"] });
+  const agent = await report({ at: hoursAgo(39), title: `金价突破前高 ${T}`, tags: ["金价"] });
 
-  const coinbase = await members("coinbase");
-  for (const id of [about, product, english]) assert.ok(coinbase.includes(id), "about Coinbase");
-  for (const id of [subpoena, lowerCase, pact, headline]) assert.ok(!coinbase.includes(id), "only mentions Coinbase");
-  const binance = await members("binance");
-  for (const id of [subpoena, lowerCase, metadata]) assert.ok(binance.includes(id), "about 币安");
-  for (const id of [english, pact]) assert.ok(!binance.includes(id), "only mentions 币安");
-  const tether = await members("tether");
-  assert.ok(tether.includes(adjacent), "Tether next to Chinese text");
-  assert.ok(!tether.includes(metadata), "Tethering is not Tether");
+  const sge = await members("sge");
+  for (const id of [about, product, english]) assert.ok(sge.includes(id), "about 上金所");
+  for (const id of [subpoena, lowerCase, pact, headline]) assert.ok(!sge.includes(id), "only mentions 上金所");
+  const lbma = await members("lbma");
+  for (const id of [subpoena, lowerCase, metadata]) assert.ok(lbma.includes(id), "about LBMA");
+  for (const id of [english, pact]) assert.ok(!lbma.includes(id), "only mentions LBMA");
+  const fed = await members("federal-reserve");
+  assert.ok(fed.includes(adjacent), "Fed next to Chinese text");
+  assert.ok(!fed.includes(metadata), "FedEx is not the Fed");
   assert.ok((await members("gold")).includes(agent), "a market direction takes its tag");
 
   // The article page names the topics it belongs to.
@@ -119,26 +119,26 @@ test("an institution topic takes the articles about it, not the ones that only m
     const res = await app.inject({ method: "GET", url: `/api/site/items/${id}` });
     return (JSON.parse(res.body) as { topics: Array<{ slug: string }> }).topics.map((t) => t.slug);
   };
-  assert.deepEqual(await topicsOf(about), ["coinbase", "data-releases"]);
-  assert.deepEqual(await topicsOf(subpoena), ["binance", "data-releases"]);
+  assert.deepEqual(await topicsOf(about), ["sge", "data-releases"]);
+  assert.deepEqual(await topicsOf(subpoena), ["lbma", "data-releases"]);
   assert.deepEqual(await topicsOf(pact), ["data-releases"]);
   assert.deepEqual(await topicsOf(agent), ["gold", "data-releases"]);
 });
 
 test("an article page says which of its tags are a topic's own", async () => {
   // A direction's or a form's tags, and the tag cards show for an institution (its subject tag is never shown).
-  const id = await report({ at: hoursAgo(3), title: `Coinbase 公布储备新框架 ${T}`, subjects: ["coinbase", "binance"], tags: ["黄金", "加密监管", "Coinbase", "币安", "合规"] });
+  const id = await report({ at: hoursAgo(3), title: `上金所公布储备新框架 ${T}`, subjects: ["sge", "lbma"], tags: ["金价", "央行购金", "上金所", "LBMA", "合规"] });
   const res = await app.inject({ method: "GET", url: `/api/site/items/${id}` });
   const body = JSON.parse(res.body) as { tags: string[]; tagTopics: Record<string, string>; topics: Array<{ slug: string }> };
-  assert.deepEqual(body.tags, ["数据发布", "黄金", "加密监管", "Coinbase", "币安", "合规"]);
-  assert.deepEqual(body.tagTopics, { "数据发布": "data-releases", "黄金": "gold", "加密监管": "crypto-regulation", Coinbase: "coinbase", 币安: "binance" });
+  assert.deepEqual(body.tags, ["数据发布", "金价", "央行购金", "上金所", "LBMA", "合规"]);
+  assert.deepEqual(body.tagTopics, { "数据发布": "data-releases", "金价": "gold", "央行购金": "central-bank-buying", "上金所": "sge", LBMA: "lbma" });
   // The institution its title does not name is a topic of the tag, not of the article.
-  assert.deepEqual(body.topics.map((t) => t.slug), ["coinbase", "gold", "crypto-regulation", "data-releases"]);
+  assert.deepEqual(body.topics.map((t) => t.slug), ["sge", "gold", "central-bank-buying", "data-releases"]);
 });
 
 test("renaming an institution topic keeps its old full name usable for search", async () => {
-  const id = await report({at: hoursAgo(2), title: `MicroStrategy 增持比特币 ${T}`, subjects: ['strategy'], selected: false});
-  for (const query of ['MicroStrategy', 'MSTR']) {
+  const id = await report({at: hoursAgo(2), title: `贝莱德增持黄金ETF ${T}`, subjects: ['blackrock'], selected: false});
+  for (const query of ['贝莱德', 'iShares']) {
     const res = await app.inject({method: 'GET', url: `/api/site/pool?q=${encodeURIComponent(query)}`});
     assert.equal(res.statusCode, 200);
     assert.ok(ids(JSON.parse(res.body).items).includes(id), 'full institution names must still find subject-tagged reports');
@@ -147,20 +147,20 @@ test("renaming an institution topic keeps its old full name usable for search", 
 
 test("a story page names the topics of its reports", async () => {
   const launch = await story(`黄金 ETF 资金流创新高 ${T}`);
-  await report({ source: OFFICIAL, at: hoursAgo(26), title: `黄金 ETF 资金流创新高 ${T}`, tags: ["黄金"], fact: await fact(launch.id, "资金流创新高") });
+  await report({ source: OFFICIAL, at: hoursAgo(26), title: `黄金 ETF 资金流创新高 ${T}`, tags: ["金价"], fact: await fact(launch.id, "资金流创新高") });
   assert.deepEqual(await topicsOfStory(launch.id), [{ slug: "gold", name: "黄金" }, { slug: "data-releases", name: "数据发布" }]);
 });
 
 test("withdrawn articles stay out of lists and counts", async () => {
-  const kept = await report({ at: hoursAgo(5), title: `Strategy 增持比特币 ${T}`, subjects: ["strategy"] });
-  const withdrawn = await report({ at: hoursAgo(4), title: `Strategy 撤回的消息 ${T}`, subjects: ["strategy"] });
+  const kept = await report({ at: hoursAgo(5), title: `贝莱德增持黄金ETF ${T}`, subjects: ["blackrock"] });
+  const withdrawn = await report({ at: hoursAgo(4), title: `贝莱德撤回的消息 ${T}`, subjects: ["blackrock"] });
   await sql`UPDATE publications SET visibility = 'withdrawn' WHERE article_id = ${withdrawn}`;
 
-  const data = await page("strategy");
+  const data = await page("blackrock");
   assert.deepEqual(ids(data.items), [kept]);
   assert.equal(data.topic.total, 1);
-  const summary = (await listTopicSummaries()).topics.find((t) => t.slug === "strategy")!;
-  assert.equal(summary.latest?.title, `Strategy 增持比特币 ${T}`, "the index shows the newest public article");
+  const summary = (await listTopicSummaries()).topics.find((t) => t.slug === "blackrock")!;
+  assert.equal(summary.latest?.title, `贝莱德增持黄金ETF ${T}`, "the index shows the newest public article");
 });
 
 test("every topic has a page; unknown topics and pages past the end have none", async () => {

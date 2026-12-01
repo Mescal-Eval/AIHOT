@@ -1,0 +1,94 @@
+// The module's public API: /api/v1/market/* and /feed/market.xml. Read-only, anonymous; every
+// answer goes through the engine's ETag/Cache-Control helpers with the same limits as the v1 news
+// endpoints (max-age + stale-while-revalidate ≤ 360), and only the read layer touches the tables.
+import type { FastifyInstance } from "fastify";
+import { intParam, publicHandler, sendV1 } from "@aihot/api/routes/v1";
+import { QueryError, sendTextWithEtag, applyPublicHeaders, strictQuery } from "@aihot/api/http/respond";
+import { marketFeed } from "../backend/feed.ts";
+import { dailyCandles, intradayCloses } from "../backend/candles.ts";
+import { advisoriesForDay, currentLevels, latestQuotes, latestStance, recentAdvisories, storedDaySnapshot, storedDayStance } from "../backend/read.ts";
+import { CANDLE_BARS, SYMBOLS, symbolDef } from "../backend/symbols.ts";
+
+const CC = {
+  quotes: "public, max-age=15, s-maxage=45, must-revalidate",
+  candles: "public, max-age=30, s-maxage=60, must-revalidate",
+  levels: "public, max-age=300, s-maxage=300, must-revalidate",
+  advisories: "public, max-age=60, s-maxage=60, must-revalidate",
+  stance: "public, max-age=300, s-maxage=300, must-revalidate",
+  daily: "public, max-age=300, s-maxage=300, must-revalidate",
+};
+
+function symbolParam(value: string | undefined, fallback: string): string {
+  const key = value ?? fallback;
+  if (!symbolDef(key)) throw new QueryError(`symbol must be one of: ${SYMBOLS.map((s) => s.key).join(", ")}.`);
+  return key;
+}
+
+function barParam(value: string | undefined): "1m" | "5m" | "1d" {
+  const bar = value ?? "1m";
+  if (!(CANDLE_BARS as readonly string[]).includes(bar)) throw new QueryError("interval must be one of: 1m, 5m, 1d.");
+  return bar as "1m" | "5m" | "1d";
+}
+
+export function registerMarketRoutes(app: FastifyInstance): void {
+  app.get("/api/v1/market/quotes", publicHandler(async (req, reply) => {
+    strictQuery(req, []);
+    const quotes = await latestQuotes();
+    // The ETag stands for the quotes, not the answer's asOf, so an unchanged table answers 304.
+    return sendV1(req, reply, { quotes, asOf: new Date() }, { etagPrefix: "market-quotes", cacheControl: CC.quotes, etagOf: { quotes } });
+  }));
+
+  app.get("/api/v1/market/candles", publicHandler(async (req, reply) => {
+    const q = strictQuery(req, ["symbol", "interval", "limit"]);
+    const symbol = symbolParam(q.symbol, "XAUUSD");
+    const bar = barParam(q.interval);
+    const limit = intParam(q.limit, "limit", 10, 1000, 240);
+    // Intraday closes come back close-only (that is all the providers give for intraday here);
+    // daily bars carry the full OHLCV.
+    const candles = bar === "1d"
+      ? (await dailyCandles(symbol, limit)).map((c) => ({ ts: c.ts.toISOString(), open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume }))
+      : (await intradayCloses(symbol, bar, limit)).map((c) => ({ ts: c.ts.toISOString(), open: c.close, high: c.close, low: c.close, close: c.close, volume: null }));
+    return sendV1(req, reply, { symbol, interval: bar, candles }, { etagPrefix: `market-candles-${symbol}-${bar}`, cacheControl: CC.candles, etagOf: { symbol, bar, candles } });
+  }));
+
+  app.get("/api/v1/market/levels", publicHandler(async (req, reply) => {
+    const q = strictQuery(req, ["symbol"]);
+    const symbol = symbolParam(q.symbol, "XAUUSD");
+    const found = await currentLevels(symbol);
+    return sendV1(req, reply, { symbol, day: found.day, levels: found.levels, metrics: found.metrics },
+      { etagPrefix: `market-levels-${symbol}`, cacheControl: CC.levels, etagOf: { symbol, day: found.day, levels: found.levels, metrics: found.metrics } });
+  }));
+
+  app.get("/api/v1/market/advisories", publicHandler(async (req, reply) => {
+    const q = strictQuery(req, ["limit", "since", "symbol"]);
+    const limit = intParam(q.limit, "limit", 1, 100, 30);
+    const since = q.since ? new Date(q.since) : undefined;
+    if (q.since && Number.isNaN(since!.getTime())) throw new QueryError("since must be an ISO 8601 timestamp.");
+    const symbol = q.symbol ? symbolParam(q.symbol, q.symbol) : undefined;
+    const advisories = await recentAdvisories(limit, symbol, since);
+    return sendV1(req, reply, { advisories }, { etagPrefix: "market-advisories", cacheControl: CC.advisories, etagOf: { advisories } });
+  }));
+
+  app.get("/api/v1/market/stance", publicHandler(async (req, reply) => {
+    const q = strictQuery(req, ["symbol"]);
+    const symbol = symbolParam(q.symbol, "XAUUSD");
+    const stance = await latestStance(symbol);
+    return sendV1(req, reply, { symbol, stance }, { etagPrefix: `market-stance-${symbol}`, cacheControl: CC.stance, etagOf: { symbol, stance } });
+  }));
+
+  app.get("/api/v1/market/daily/:date", publicHandler(async (req, reply) => {
+    const date = String((req.params as Record<string, string>).date ?? "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new QueryError("date must be YYYY-MM-DD.");
+    const [snapshot, stance, advisories] = await Promise.all([
+      storedDaySnapshot("XAUUSD", date), storedDayStance("XAUUSD", date), advisoriesForDay("XAUUSD", date),
+    ]);
+    return sendV1(req, reply, { date, snapshot, stance, advisories },
+      { etagPrefix: `market-daily-${date}`, cacheControl: CC.daily, etagOf: { date, snapshot, stance, advisories } });
+  }));
+
+  app.get("/feed/market.xml", publicHandler(async (req, reply) => {
+    strictQuery(req, []);
+    applyPublicHeaders(reply);
+    return sendTextWithEtag(req, reply, await marketFeed(30), { etagPrefix: "feed-market", cacheControl: CC.advisories, contentType: "application/rss+xml; charset=utf-8" });
+  }));
+}

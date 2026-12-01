@@ -54,7 +54,7 @@ const sameSourceStory: StoryDetail = { ...story, publicId: "metadata-story-same-
 /** The same event once a second distinct source joined it. */
 const severalReports: StoryDetail = { ...story, publicId: "metadata-story-several", reportCount: 2, sourceCount: 2 };
 const topicPage = (pageNum: number): TopicPage => ({
-  topic: { slug: "coinbase", name: "Coinbase", group: "company", groupName: "机构与央行", definition: "Coinbase 最新动态。", brand: null, total: 45, poolTotal: 60, recent: 5, latest: { title: item.title, at }, indexable: true },
+  topic: { slug: "sge", name: "上海黄金交易所", group: "company", groupName: "机构与央行", definition: "上海黄金交易所的最新动态。", brand: null, total: 45, poolTotal: 60, recent: 5, latest: { title: item.title, at }, indexable: true },
   modules: {},
   items: [item],
   tagTopics: {},
@@ -73,7 +73,7 @@ const api = createServer((req, res) => {
   if (path === "/api/site/hot") return send({ computedAt: at, windowHours: 48, entries: [] });
   if (path === "/api/site/timeline") return send({ filters: readFilters(url.searchParams), cards: [{ key: item.id, anchorAt: at, item, group: null }], nextCursor: null, hot: null, dayCounts: { "2026-10-04": 1 } });
   if (path === "/api/site/pool") return send({ filters: { ...readFilters(url.searchParams), q: url.searchParams.get("q"), tab: url.searchParams.get("tab") ?? "time" }, items: [item], page: Number(url.searchParams.get("page") ?? 1), pageCount: 3, total: 100, todayCount: 1, freshness: at });
-  if (path === "/api/site/topics/coinbase") return send(topicPage(Number(url.searchParams.get("page") ?? 1)));
+  if (path === "/api/site/topics/sge") return send(topicPage(Number(url.searchParams.get("page") ?? 1)));
   const article = /^\/api\/site\/items\/([^/]+?)(?:\/original)?$/.exec(path)?.[1];
   if (article && details[article]) return send(details[article]);
   if (path === `/api/site/stories/${story.publicId}`) return send(story);
@@ -106,7 +106,7 @@ function structured($: cheerio.CheerioAPI): Array<Record<string, unknown>> {
 }
 
 test("filtered feeds keep their exact content address but leave indexing to the public landing pages", async () => {
-  for (const base of ["/", "/all"]) for (const query of ["channel=news", "category=macro", "tag=gold", "channel=x&category=metals&tag=gold"]) {
+  for (const base of ["/", "/all"]) for (const query of ["channel=news", "category=macro", "tag=LBMA", "channel=x&category=demand&tag=LBMA"]) {
     const $ = await page(`${base}?${query}&utm_source=fixture&anchorAt=old&deep=1`);
     assert.equal($("meta[name=robots]").attr("content"), "noindex, follow", `${base}?${query}`);
     assert.equal($("link[rel=canonical]").attr("href"), `${web.origin}${base}?${query}`);
@@ -134,12 +134,12 @@ test("全部动态's later pages leave search to its first page and keep their l
 });
 
 test("topic archive pages leave search to the topic's first page while keeping their links followed", async () => {
-  const first = await page("/topics/coinbase");
+  const first = await page("/topics/sge");
   assert.equal(first("meta[name=robots]").attr("content"), "max-image-preview:large");
-  assert.equal(first("link[rel=canonical]").attr("href"), `${web.origin}/topics/coinbase`);
-  const second = await page("/topics/coinbase/page/2");
+  assert.equal(first("link[rel=canonical]").attr("href"), `${web.origin}/topics/sge`);
+  const second = await page("/topics/sge/page/2");
   assert.equal(second("meta[name=robots]").attr("content"), "noindex, follow");
-  assert.equal(second("link[rel=canonical]").attr("href"), `${web.origin}/topics/coinbase/page/2`);
+  assert.equal(second("link[rel=canonical]").attr("href"), `${web.origin}/topics/sge/page/2`);
   assert.ok(second("main").text().includes(item.title), "the archive page still renders its reports");
 });
 

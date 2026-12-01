@@ -120,7 +120,7 @@ test("lists in post text: under a lead-in, a blank line apart, numbered from whe
 test("what only looks like a list stays text", () => {
   assert.equal(textToHtml("先说结论\n- 只有一条"), "<p>先说结论<br>- 只有一条</p>");
   // An article's numbered section titles between paragraphs.
-  assert.equal(textToHtml("1. 股票代码ANT\n\nAnthropic 申请在纳斯达克上市。\n\n2. 夸张的增速"), "<p>1. 股票代码ANT</p><p>Anthropic 申请在纳斯达克上市。</p><p>2. 夸张的增速</p>");
+  assert.equal(textToHtml("1. 股票代码ANT\n\n世界黄金协会发布月度报告。\n\n2. 夸张的增速"), "<p>1. 股票代码ANT</p><p>世界黄金协会发布月度报告。</p><p>2. 夸张的增速</p>");
   // Numbered steps with a command between them keep their own numbers.
   assert.equal(textToHtml("1. 安装依赖\n\n- npm install\n\n2. 启动服务"), "<p>1. 安装依赖</p><p>- npm install</p><p>2. 启动服务</p>");
   assert.equal(textToHtml("1. 安装依赖\n- npm install\n2. 启动服务"), "<p>1. 安装依赖<br>- npm install<br>2. 启动服务</p>");

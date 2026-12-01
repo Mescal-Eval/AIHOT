@@ -15,16 +15,16 @@ test("topic lists and pool counts share the exact membership predicate", async (
   const at = new Date("2026-01-01T00:00:00Z");
   const now = new Date(+at + 1000);
   const cases = [
-    { title: "", original: null, tags: ["黄金"], topics: ["gold"] },
-    { title: "Coinbase 黄金", original: null, tags: [], topics: [] },
-    { title: "", original: null, tags: ["entity:coinbase"], topics: ["coinbase"] },
-    { title: "Unrelated", original: null, tags: ["entity:coinbase", "entity:binance"], topics: [] },
-    { title: "Unrelated", original: "COINBASE launches a product", tags: ["entity:coinbase", "entity:binance"], topics: ["coinbase"] },
-    { title: "Tethering", original: null, tags: ["entity:tether", "entity:binance"], topics: [] },
-    { title: "发布Tether的储备报告", original: null, tags: ["entity:tether", "entity:binance"], topics: ["tether"] },
-    { title: "Unselected", original: null, tags: ["黄金", "entity:coinbase"], topics: ["gold", "coinbase"], selected: false },
-    { title: "Withdrawn", original: null, tags: ["黄金", "entity:coinbase"], topics: ["gold", "coinbase"], visibility: "withdrawn" },
-    { title: "Future", original: null, tags: ["黄金", "entity:coinbase"], topics: ["gold", "coinbase"], future: true },
+    { title: "", original: null, tags: ["金价"], topics: ["gold"] },
+    { title: "上金所 黄金", original: null, tags: [], topics: [] },
+    { title: "", original: null, tags: ["entity:sge"], topics: ["sge"] },
+    { title: "Unrelated", original: null, tags: ["entity:sge", "entity:lbma"], topics: [] },
+    { title: "Unrelated", original: "SGE launches a product", tags: ["entity:sge", "entity:lbma"], topics: ["sge"] },
+    { title: "FedEx", original: null, tags: ["entity:federal-reserve", "entity:lbma"], topics: [] },
+    { title: "发布Fed的储备报告", original: null, tags: ["entity:federal-reserve", "entity:lbma"], topics: ["federal-reserve"] },
+    { title: "Unselected", original: null, tags: ["金价", "entity:sge"], topics: ["gold", "sge"], selected: false },
+    { title: "Withdrawn", original: null, tags: ["金价", "entity:sge"], topics: ["gold", "sge"], visibility: "withdrawn" },
+    { title: "Future", original: null, tags: ["金价", "entity:sge"], topics: ["gold", "sge"], future: true },
   ];
   await sql`INSERT INTO sources (id, name, kind, tier) VALUES (${prefix}, ${prefix}, 'rss', 'T1')`;
   for (const [i, row] of cases.entries()) {
@@ -36,7 +36,7 @@ test("topic lists and pool counts share the exact membership predicate", async (
       VALUES (${id}, ${prefix}, ${row.title}, ${row.original}, ${`https://example.org/${id}`}, ${at}, ${at},
         ${at}, ${row.future ? new Date(+now + 1) : at}, ${row.selected ?? true}, true, ${row.visibility ?? "public"}, 'news', ${row.tags})`;
   }
-  const topics = ["coinbase", "tether", "gold"].map(slug => findTopic(slug)!);
+  const topics = ["sge", "federal-reserve", "gold"].map(slug => findTopic(slug)!);
   const membership = new Map((await sql<{ id: string; topics: string[] }[]>`
     SELECT p.article_id AS id, ${topicMembership(topics)} AS topics FROM publications p WHERE p.source_id = ${prefix}`)
     .map(row => [row.id, row.topics]));

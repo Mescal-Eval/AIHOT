@@ -153,6 +153,17 @@ export interface WebModule {
   termsLinks?: Array<{ to: string; label: string }>;
   /** Its ways into the agent page (AgentPart.tracks) by their short names: the 我的 page's row names the first three (routes/more.tsx). */
   agentWays?: string[];
+  /** The daily report's block after its masthead (features/report/ReportPaper.tsx), drawn on the daily only. */
+  report?: Part<ReportPart>;
+}
+
+/** A module's block on the daily report page (features/report/ReportPaper.tsx), loaded with the page. */
+export interface ReportPart {
+  /**
+   * Drawn after the daily's masthead, above the front page. `edition` is the issue's key
+   * ("2026-12-01"); the block fetches its own data (client-side) and renders nothing without any.
+   */
+  Block: ComponentType<{ kind: string; edition: string }>;
 }
 
 export function defineWebModule(module: WebModule): WebModule {

@@ -37,8 +37,8 @@ const api=fakeApi((url,res,req)=>{
   if(p==='/api/site/meta'||p==='/api/site/track')return;
   hits.push(req.url!);
   if(p===failing){res.statusCode=503;return {code:'unavailable'};}
-  if(p==='/api/site/search/suggestions')return {topics:[{slug:'openai',name:'OpenAI',group:'company'}],hot:[{rank:1,title:'建议版本 '+suggestionsVersion,to:'/story/fixture'}]};
-  if(p==='/api/site/topics')return {groups:[],topics:[{slug:'openai',name:'OpenAI',group:'company',definition:'Fixture',brand:null,total:0,recent:0,indexable:false,latest:null}]};
+  if(p==='/api/site/search/suggestions')return {topics:[{slug:'sge',name:'上海黄金交易所',group:'company'}],hot:[{rank:1,title:'建议版本 '+suggestionsVersion,to:'/story/fixture'}]};
+  if(p==='/api/site/topics')return {groups:[],topics:[{slug:'sge',name:'上海黄金交易所',group:'company',definition:'Fixture',brand:null,total:0,recent:0,indexable:false,latest:null}]};
   if(p==='/api/site/hot')return {computedAt:at,windowHours:48,entries:[{rank:1,story:{publicId:'fixture',title:'建议版本 '+suggestionsVersion},heat:10,trend:'flat',trendPct:0,badges:[],participantCount:0,sourceCount:0,sourceNames:[],participants:[],spark:[],summary:null,latest:null,cover:null}]};
   if(p==='/api/site/timeline'){
     res.setHeader('X-Accel-Expires','@'+(Math.floor(Date.now()/1000)+ttl));
@@ -95,8 +95,8 @@ test('SSR list and visited query variants return offline without another read',a
     await page.getByRole('link',{name:'宏观',exact:true}).click();
     await expect(page.getByRole('link',{name:'分类 macro',exact:true})).toBeVisible();
     await page.getByRole('button',{name:/^筛选/}).click();
-    await page.getByRole('link',{name:'市场',exact:true}).click();
-    await expect(page.getByRole('link',{name:'分类 markets',exact:true})).toBeVisible();
+    await page.getByLabel('筛选').getByRole('link',{name:'行情',exact:true}).click();
+    await expect(page.getByRole('link',{name:'分类 price',exact:true})).toBeVisible();
     await context.setOffline(true);
     await page.goBack();
     await expect(page.getByRole('link',{name:'分类 macro',exact:true})).toBeVisible({timeout:1500});
@@ -157,9 +157,9 @@ test('a press on a selected link preserves visited data and the next revisit sta
     await expect(page.getByRole('link',{name:'分类 macro',exact:true})).toBeVisible();
     await page.getByRole('link',{name:'宏观',exact:true}).dispatchEvent('pointerdown',{button:0,pointerType:'mouse',isPrimary:true});
     await page.waitForTimeout(150);
-    await page.getByRole('link',{name:'市场',exact:true}).click();
-    await expect(page.getByRole('link',{name:'分类 markets',exact:true})).toBeVisible();
-    await page.getByRole('link',{name:'市场',exact:true}).dispatchEvent('pointerdown',{button:0,pointerType:'mouse',isPrimary:true});
+    await page.getByLabel('筛选').getByRole('link',{name:'行情',exact:true}).click();
+    await expect(page.getByRole('link',{name:'分类 price',exact:true})).toBeVisible();
+    await page.getByLabel('筛选').getByRole('link',{name:'行情',exact:true}).dispatchEvent('pointerdown',{button:0,pointerType:'mouse',isPrimary:true});
     await page.waitForTimeout(150);
     const before=requests.length;
     await page.getByRole('link',{name:'宏观',exact:true}).click();
@@ -228,12 +228,13 @@ test('phone suggestions load only on opening, use one small read, retry failures
     let start=hits.length;
     await page.getByRole('button',{name:'搜索',exact:true}).click();
     await expect(page.getByRole('link',{name:'1 建议版本 1',exact:true})).toBeVisible();
-    assert.deepEqual(hits.slice(start),['/api/site/search/suggestions']);
+    // The homepage also polls the market module's quotes on a timer; that is not a suggestion read.
+    assert.deepEqual(hits.slice(start).filter(x=>!x.includes('/api/v1/market/')),['/api/site/search/suggestions']);
     await page.getByRole('button',{name:'取消',exact:true}).click();
     suggestionsVersion=2;start=hits.length;
     await page.getByRole('button',{name:'搜索',exact:true}).click();
     await expect(page.getByRole('link',{name:'1 建议版本 2',exact:true})).toBeVisible();
-    assert.deepEqual(hits.slice(start),['/api/site/search/suggestions']);
+    assert.deepEqual(hits.slice(start).filter(x=>!x.includes('/api/v1/market/')),['/api/site/search/suggestions']);
     await page.getByRole('button',{name:'取消',exact:true}).click();
     failing='/api/site/search/suggestions';await page.getByRole('button',{name:'搜索',exact:true}).click();
     await expect(page.getByRole('link',{name:'1 建议版本 2',exact:true})).not.toBeVisible();

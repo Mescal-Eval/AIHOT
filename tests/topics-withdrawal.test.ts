@@ -25,35 +25,35 @@ before(async () => {
   newer = await report(2, 1);
   corrected = await report(3, 2, "ecb");
   // All scenarios share this one cold index, then exercise the cache without waiting a minute.
-  await loadTopicPage("tether", 1);
+  await loadTopicPage("sge", 1);
 });
 after(async () => {
   await stopBoss();
   await closeDb();
 });
 
-async function report(n: number, hoursAgo: number, subject = "tether"): Promise<string> {
+async function report(n: number, hoursAgo: number, subject = "sge"): Promise<string> {
   const at = new Date(Date.now() - hoursAgo * 3600_000);
   const { articleId } = await upsertMaterial({
-    sourceId: SOURCE, url: `https://example.com/withdrawal-${T}-${n}`, title: `Tether report ${n}`, bodyText: "body", bodyHtml: "<p>body</p>", bodyStatus: "ok", via: "fetch", publishedAt: at,
+    sourceId: SOURCE, url: `https://example.com/withdrawal-${T}-${n}`, title: `SGE report ${n}`, bodyText: "body", bodyHtml: "<p>body</p>", bodyStatus: "ok", via: "fetch", publishedAt: at,
   });
   await sql`UPDATE articles SET discovered_at = ${at}, timeline_at = ${at}, grouped_at = now() WHERE id = ${articleId}`;
   await sql`INSERT INTO analyses (article_id, input_revision, origin, relevance, category, title_zh, summary_zh, score, selected, subjects, tags)
-            VALUES (${articleId}, 1, 'rule', 'pass', 'crypto', ${`${subject} 消息 ${n}`}, '摘要', 80, true, ${[subject]}, ${['加密货币']})`;
+            VALUES (${articleId}, 1, 'rule', 'pass', 'reserves', ${`${subject} 消息 ${n}`}, '摘要', 80, true, ${[subject]}, ${['央行购金']})`;
   await publishArticle(articleId, { releasedAt: new Date(at.getTime() + 60_000) });
   return articleId;
 }
 
 test("a withdrawn report leaves the topic page and the index while the topic index is still cached", async () => {
   // Both are read into the cached index.
-  const before = await loadTopicPage("tether", 1);
+  const before = await loadTopicPage("sge", 1);
   assert.ok(before?.items.some((i) => i.id === newer));
-  assert.equal((await listTopicSummaries()).topics.find((t) => t.slug === "tether")?.latest?.title, `tether 消息 2`);
+  assert.equal((await listTopicSummaries()).topics.find((t) => t.slug === "sge")?.latest?.title, `sge 消息 2`);
 
   await sql`UPDATE publications SET visibility = 'withdrawn' WHERE article_id = ${newer}`;
-  const page = await loadTopicPage("tether", 1);
-  assert.equal(page?.topic.latest?.title, `tether 消息 1`, "the page's last update");
-  assert.equal((await listTopicSummaries()).topics.find((t) => t.slug === "tether")?.latest?.title, `tether 消息 1`, "the index page's headline");
+  const page = await loadTopicPage("sge", 1);
+  assert.equal(page?.topic.latest?.title, `sge 消息 1`, "the page's last update");
+  assert.equal((await listTopicSummaries()).topics.find((t) => t.slug === "sge")?.latest?.title, `sge 消息 1`, "the index page's headline");
   assert.deepEqual(page?.items.map((i) => i.id), [older], "the list (rows were always checked again)");
 });
 
@@ -69,10 +69,10 @@ test("a correction refreshes named content and its topic membership before the i
   const reclassified = await loadTopicPage("ecb", 1);
   assert.equal(reclassified?.items[0]?.id, corrected, "it remains a selected report");
 
-  await overrideFields(corrected, { fields: { tags: ["观点/分析", "entity:coinbase"] }, version: 2, reason: "更正主体机构" }, "test-topics");
+  await overrideFields(corrected, { fields: { tags: ["观点/分析", "entity:sge"] }, version: 2, reason: "更正主体机构" }, "test-topics");
   const moved = await loadTopicPage("ecb", 1);
   assert.deepEqual(moved?.items, [], "the old topic list drops it");
   assert.equal(moved?.topic.latest, null, "the old topic headline drops it");
   assert.equal((await listTopicSummaries()).topics.find((t) => t.slug === "ecb")?.latest, null, "the directory drops the old membership");
-  assert.equal((await loadTopicPage("coinbase", 1, new Date()))?.items[0]?.id, corrected, "the corrected membership is retained");
+  assert.equal((await loadTopicPage("sge", 1, new Date()))?.items[0]?.id, corrected, "the corrected membership is retained");
 });

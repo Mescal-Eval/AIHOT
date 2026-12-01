@@ -26,8 +26,8 @@ const provider = await stub((_hit, req) => {
   const content =
     step === "prefilter" ? { label: "PASS", reason: "测试" }
     : step === "score" ? { attentionScore: SELECTING_SCORE }
-    : step === "understand" ? { itemType: "market_move", authorRole: "principal", tags: ["市场异动"], editorialJudgment: "理由", titleZh: "一条快讯的标题", summaryZh: "一条快讯的摘要。第二句。" }
-    : step === "structure" ? { category: "markets", tags: ["市场异动"], subjects: [], fact: null }
+    : step === "understand" ? { itemType: "market_move", authorRole: "principal", tags: ["行情异动"], editorialJudgment: "理由", titleZh: "一条快讯的标题", summaryZh: "一条快讯的摘要。第二句。" }
+    : step === "structure" ? { category: "price", tags: ["行情异动"], subjects: [], fact: null }
     : "title_zh: 标题\nsummary_zh: 摘要。";
   return { id: `stub-${seen.length}`, choices: [{ message: { content: typeof content === "string" ? content : JSON.stringify(content) } }], usage: { prompt_tokens: 1, completion_tokens: 1 } };
 });

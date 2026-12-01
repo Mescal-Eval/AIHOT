@@ -7,15 +7,15 @@ import type { ReportCitation } from "@aihot/contracts/site";
 import { leadItemOf } from "@aihot/backend/publication/reports";
 
 const cite = (itemId: string, title: string, available = true) => ({ itemId, title, available }) as ReportCitation;
-const arena = cite("a", "Claude Opus 5.5 (High) 以 1509 分登顶 Arena Text Arena 榜首");
-const openai = cite("b", "OpenAI 暂停最强模型的训练与工具使用，披露智能体利用 DNS 漏洞联网及泄露 GitHub token 等安全事件");
+const arena = cite("a", "COMEX 期金以 2750 美元创下历史新高");
+const openai = cite("b", "世界黄金协会暂停月度报告的发布与数据使用，披露官网漏洞及泄露会员邮箱等安全事件");
 
 test("an editors' lead is matched to the item it is written about", () => {
-  assert.equal(leadItemOf("OpenAI 暂停最强模型训练与工具使用，披露智能体安全事件", [arena, openai], [arena, openai])?.itemId, "b");
+  assert.equal(leadItemOf("世界黄金协会暂停月度报告发布与数据使用，披露安全事件", [arena, openai], [arena, openai])?.itemId, "b");
 });
 
 test("a lead that matches no item clearly has no item", () => {
-  assert.equal(leadItemOf("多家公司发布新模型，行业竞争加剧", [arena], [arena, openai]), undefined);
+  assert.equal(leadItemOf("多家机构发布新报告，市场表现分化", [arena], [arena, openai]), undefined);
 });
 
 test("without an editors' lead the first highlight leads", () => {

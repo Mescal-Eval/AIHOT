@@ -1,0 +1,118 @@
+// The module's database behaviour: quote upserts never go backwards in time, the read layer serves
+// what was stored, a day's advisories keep to that Beijing day, retention prunes old bars, and the
+// content push records the advisory as skipped while the channel valve is off.
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { sql } from "@aihot/backend/db";
+import { closeDb } from "@aihot/backend/db";
+import { storeQuotes } from "../backend/quotes.ts";
+import { latestQuotes, advisoriesForDay, currentLevels } from "../backend/read.ts";
+import { marketServer } from "../server.ts";
+import type { RoutedQuote } from "../backend/providers/router.ts";
+
+const at = (iso: string) => new Date(iso);
+
+const quote = (symbol: string, price: number, quoteAt: string, sourceName = "新浪财经"): RoutedQuote => ({
+  symbol, price, open: price, high: price, low: price, previousClose: price - 1,
+  quoteAt: at(quoteAt), sourceName, delayed: false,
+});
+
+before(async () => {
+  await sql`DELETE FROM market_quotes`;
+  await sql`DELETE FROM market_advisories`;
+  await sql`DELETE FROM market_indicators`;
+});
+
+after(async () => {
+  await sql`DELETE FROM market_quotes`;
+  await sql`DELETE FROM market_advisories`;
+  await sql`DELETE FROM market_indicators`;
+  await closeDb();
+});
+
+test("storeQuotes: newer wins, older never overwrites", async () => {
+  const stored = await storeQuotes([
+    quote("XAUUSD", 3630, "2026-12-01T14:00:00+08:00"),
+    quote("DXY", 104.4, "2026-12-01T14:00:00+08:00"),
+  ], at("2026-12-01T14:00:00+08:00"));
+  assert.equal(stored, 2);
+  // The same cycle again with fresh values: both columns move forward.
+  await storeQuotes([quote("XAUUSD", 3640, "2026-12-01T14:05:00+08:00", "东方财富")], at("2026-12-01T14:05:00+08:00"));
+  const [row] = await sql<{ price: number; source_name: string }[]>`SELECT price, source_name FROM market_quotes WHERE symbol = 'XAUUSD'`;
+  assert.equal(row!.price, 3640);
+  assert.equal(row!.source_name, "东方财富");
+  // A source answering with an older stamp must not roll the panel back.
+  await storeQuotes([quote("XAUUSD", 3600, "2026-12-01T13:00:00+08:00")], at("2026-12-01T14:06:00+08:00"));
+  const [after2] = await sql<{ price: number }[]>`SELECT price FROM market_quotes WHERE symbol = 'XAUUSD'`;
+  assert.equal(after2!.price, 3640);
+});
+
+test("latestQuotes names every symbol with the site's display fields", async () => {
+  const quotes = await latestQuotes();
+  const xau = quotes.find((q) => q.symbol === "XAUUSD");
+  assert.ok(xau);
+  assert.equal(xau!.name, "伦敦金现");
+  assert.equal(xau!.unit, "美元/盎司");
+  assert.equal(xau!.digits, 2);
+});
+
+test("advisoriesForDay keeps one Beijing calendar day", async () => {
+  const dedupe = (n: number) => `test-adv-${n}`;
+  await sql`
+    INSERT INTO market_advisories (symbol, rule, direction, strength, price, level, title, body, payload, dedupe_key, occurred_at)
+    VALUES
+      ('XAUUSD', 'breakout', 'up', 3, 3650, 3640, '突破', '站上关键位', '{}', ${dedupe(1)}, '2026-12-01T09:10:00+08:00'),
+      ('XAUUSD', 'near_level', 'neutral', 1, 3642, 3640, '逼近', '距离不足', '{}', ${dedupe(2)}, '2026-12-02T00:10:00+08:00')
+    ON CONFLICT (dedupe_key) DO NOTHING`;
+  const day1 = await advisoriesForDay("XAUUSD", "2026-12-01");
+  assert.equal(day1.length, 1);
+  assert.equal(day1[0]!.rule, "breakout");
+  const day2 = await advisoriesForDay("XAUUSD", "2026-12-02");
+  assert.equal(day2.length, 1);
+  assert.equal(day2[0]!.rule, "near_level");
+});
+
+test("currentLevels reads today's stored snapshot, and falls back to computing", async () => {
+  const levels = {
+    symbol: "XAUUSD", day: "2026-12-01", reference: 3640,
+    resistance: [{ price: 3660, kind: "20日高点", weight: 2 }],
+    support: [{ price: 3620, kind: "20日低点", weight: 2 }],
+    pivot: 3640,
+  };
+  await sql`
+    INSERT INTO market_indicators (symbol, day, metrics, levels)
+    VALUES ('XAUUSD', '2026-12-01', ${sql.json({ rsi: 61.5 } as never)}, ${sql.json(levels as never)})
+    ON CONFLICT (symbol, day) DO UPDATE SET metrics = EXCLUDED.metrics, levels = EXCLUDED.levels`;
+  const found = await currentLevels("XAUUSD");
+  assert.equal(found.day, "2026-12-01");
+  assert.equal(found.levels!.reference, 3640);
+  assert.equal((found.metrics as { rsi?: number }).rsi, 61.5);
+});
+
+test("retention prunes old intraday bars and dead sentiment", async () => {
+  await sql`
+    INSERT INTO market_candles (symbol, bar, ts, open, high, low, close, source_name)
+    VALUES ('GC', '1m', '2020-01-01T08:00:00+08:00', 1, 1, 1, 1, '东方财富')
+    ON CONFLICT (symbol, bar, ts) DO NOTHING`;
+  const result = await marketServer.retention!(new Date()) as Record<string, number>;
+  assert.ok(result.marketCandlesDeleted >= 1);
+  const [left] = await sql<{ n: number }[]>`SELECT count(*) AS n FROM market_candles WHERE bar = '1m' AND ts < now() - interval '7 days'`;
+  assert.equal(left!.n, 0);
+});
+
+test("content push with the valve off records the delivery as skipped", async () => {
+  // The engine's content targets start disabled; the valve (FEISHU_CONTENT_PUSH_ENABLED) is off in tests.
+  const { deliverContent, ensureContentTargets } = await import("@aihot/backend/notify/deliver");
+  await ensureContentTargets();
+  const results = await deliverContent({
+    subjectKind: "market_advisory",
+    subjectId: "market:test",
+    dedupeKey: "market-advisory-test-1",
+    contentAt: new Date(),
+    card: { schema: "2.0", body: { elements: [] } },
+  });
+  // No target is enabled: nothing is sent and nothing is claimed.
+  assert.deepEqual(results, []);
+  const [row] = await sql<{ n: number }[]>`SELECT count(*) AS n FROM deliveries WHERE subject_kind = 'market_advisory'`;
+  assert.equal(row!.n, 0);
+});

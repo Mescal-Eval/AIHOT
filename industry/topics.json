@@ -3,12 +3,12 @@
     {
       "key": "company",
       "name": "机构与央行",
-      "blurb": "按机构追踪央行决议、投行动态与行业大事"
+      "blurb": "按机构追踪央行购金、投行观点与交易所动态"
     },
     {
       "key": "field",
       "name": "市场方向",
-      "blurb": "按品种与主题深挖：黄金、原油、比特币……"
+      "blurb": "按品种与主题深挖：金价、白银、央行购金……"
     },
     {
       "key": "genre",
@@ -23,7 +23,7 @@
       "group": "company",
       "entityId": "federal-reserve",
       "aliases": ["Fed", "FOMC", "鲍威尔"],
-      "definition": "美联储的利率决议、议息会议纪要、主席讲话与点阵图，以及美国货币政策的一切关键变化。"
+      "definition": "美联储的利率决议、议息会议纪要、主席讲话与点阵图，以及驱动金价的美国货币政策变化。"
     },
     {
       "slug": "ecb",
@@ -31,14 +31,14 @@
       "group": "company",
       "entityId": "ecb",
       "aliases": ["ECB", "拉加德"],
-      "definition": "欧洲央行的利率决议、购债计划与欧元区货币政策动态。"
+      "definition": "欧洲央行的利率决议、购债计划与欧元区货币政策动态，及其对金价的影响。"
     },
     {
       "slug": "pboc",
       "name": "中国人民银行",
       "group": "company",
       "entityId": "pboc",
-      "definition": "人民银行的降准降息、公开市场操作、LPR 报价与人民币政策。"
+      "definition": "人民银行的黄金储备增减、货币政策与人民币汇率动向，以及官方对贵金属市场的表态。"
     },
     {
       "slug": "world-gold-council",
@@ -48,239 +48,181 @@
       "definition": "世界黄金协会的季度黄金需求趋势报告、央行购金统计与黄金市场研究。"
     },
     {
+      "slug": "sge",
+      "name": "上海黄金交易所",
+      "group": "company",
+      "entityId": "sge",
+      "aliases": ["上金所", "SGE", "上海金"],
+      "definition": "上海黄金交易所的行情公告、上海金基准价、合约规则与交易安排。"
+    },
+    {
+      "slug": "lbma",
+      "name": "伦敦金银市场协会",
+      "group": "company",
+      "entityId": "lbma",
+      "aliases": ["LBMA"],
+      "definition": "LBMA 的伦敦金定盘价、库存统计、会员与市场规则动态。"
+    },
+    {
       "slug": "goldman-sachs",
       "name": "高盛",
       "group": "company",
       "entityId": "goldman-sachs",
-      "definition": "高盛的市场展望、研报观点、业务调整与重大人事。"
+      "definition": "高盛的金价预测与目标价、大宗商品研报观点和策略调整。"
+    },
+    {
+      "slug": "jpmorgan",
+      "name": "摩根大通",
+      "group": "company",
+      "entityId": "jpmorgan",
+      "aliases": ["JPMorgan", "J.P. Morgan"],
+      "definition": "摩根大通的金价展望、贵金属研究与其黄金仓储业务动态。"
     },
     {
       "slug": "blackrock",
       "name": "贝莱德",
       "group": "company",
       "entityId": "blackrock",
-      "definition": "贝莱德与 iShares 的 ETF 动态、资金流向与掌门人观点。"
-    },
-    {
-      "slug": "coinbase",
-      "name": "Coinbase",
-      "group": "company",
-      "entityId": "coinbase",
-      "definition": "Coinbase 的财报、上币、监管互动与产品动态。"
-    },
-    {
-      "slug": "binance",
-      "name": "币安",
-      "group": "company",
-      "entityId": "binance",
-      "definition": "币安的监管进展、上币下币、合规整改与平台动态。"
-    },
-    {
-      "slug": "tether",
-      "name": "Tether",
-      "group": "company",
-      "entityId": "tether",
-      "definition": "Tether（USDT）的储备报告、监管进展与稳定币市场动向。"
-    },
-    {
-      "slug": "strategy",
-      "name": "Strategy",
-      "group": "company",
-      "entityId": "strategy",
-      "aliases": ["MicroStrategy", "MSTR"],
-      "definition": "Strategy（原 MicroStrategy）的比特币持仓、发债购币与股价联动。"
+      "aliases": ["BlackRock", "iShares"],
+      "definition": "贝莱德的黄金 ETF 资金流向、配置观点与大宗商品策略。"
     },
     {
       "slug": "gold",
       "name": "黄金",
       "group": "field",
-      "tags": [
-        "黄金",
-        "央行购金"
-      ],
-      "definition": "金价的行情与异动、各国央行购金、黄金 ETF 持仓、供需与矿业动态。"
+      "aliases": ["金价", "伦敦金", "现货黄金"],
+      "tags": ["金价"],
+      "definition": "金价的走势、关键点位与异动：伦敦金现、COMEX 期金、沪金与金饰零售价的联动变化。"
     },
     {
       "slug": "silver",
       "name": "白银",
       "group": "field",
-      "tags": [
-        "白银"
-      ],
-      "definition": "银价的行情与异动、工业需求变化与金银比的走向。"
+      "aliases": ["银价"],
+      "tags": ["白银", "金银比"],
+      "definition": "白银的价格走势、金银比变化与白银市场的供需动态。"
     },
     {
-      "slug": "oil",
-      "name": "原油",
+      "slug": "gold-etf",
+      "name": "黄金ETF",
       "group": "field",
-      "tags": [
-        "原油"
-      ],
-      "definition": "WTI 与布伦特原油的行情、OPEC+ 产量决定、库存与地缘供应变化。"
+      "aliases": ["黄金ETF", "GLD"],
+      "tags": ["黄金ETF"],
+      "definition": "黄金 ETF 的申赎与持仓变化、资金流向，以及新发黄金基金产品。"
     },
     {
-      "slug": "copper",
-      "name": "铜与基本金属",
+      "slug": "central-bank-buying",
+      "name": "央行购金",
       "group": "field",
-      "tags": [
-        "铜"
-      ],
-      "definition": "铜、铝等基本金属的行情、库存、矿业供给与制造业需求变化。"
-    },
-    {
-      "slug": "bitcoin",
-      "name": "比特币",
-      "group": "field",
-      "tags": [
-        "比特币",
-        "减半/矿业"
-      ],
-      "definition": "比特币的行情与异动、ETF 资金流、减半与矿业、链上数据与大户动向。"
-    },
-    {
-      "slug": "ethereum",
-      "name": "以太坊",
-      "group": "field",
-      "tags": [
-        "以太坊"
-      ],
-      "definition": "以太坊的行情、升级路线、质押与 Layer2 生态动态。"
-    },
-    {
-      "slug": "stablecoin",
-      "name": "稳定币",
-      "group": "field",
-      "tags": [
-        "稳定币"
-      ],
-      "definition": "USDT、USDC 等稳定币的监管、储备与市场动态，以及全球稳定币立法。"
+      "aliases": ["央行买金", "黄金储备"],
+      "tags": ["央行购金", "官方储备"],
+      "definition": "各国央行的购金与售金、官方黄金储备数据的发布与解读、储备多元化的动向。"
     },
     {
       "slug": "rates",
       "name": "利率与降息",
       "group": "field",
-      "tags": [
-        "利率",
-        "美联储"
-      ],
-      "definition": "全球主要央行的利率路径：加息降息预期、点阵图变化与市场定价的转向。"
+      "aliases": ["利率", "降息", "加息"],
+      "tags": ["利率"],
+      "definition": "实际利率与美联储政策路径的变化，以及利率环境对金价的影响。"
     },
     {
       "slug": "inflation",
       "name": "通胀数据",
       "group": "field",
-      "tags": [
-        "通胀"
-      ],
-      "definition": "CPI、PPI、PCE 等通胀数据的发布、修正与解读，以及通胀预期的变化。"
+      "aliases": ["CPI", "PCE", "通胀"],
+      "tags": ["通胀"],
+      "definition": "CPI、PCE 等通胀数据的发布与解读，通胀预期与黄金抗通胀属性的讨论。"
     },
     {
-      "slug": "crypto-regulation",
-      "name": "加密监管",
+      "slug": "dollar",
+      "name": "美元指数",
       "group": "field",
-      "tags": [
-        "加密监管"
-      ],
-      "definition": "各国对加密资产的监管、立法与执法：SEC/CFTC 动态、牌照与合规进展。"
-    },
-    {
-      "slug": "etf-funds",
-      "name": "ETF 与基金",
-      "group": "field",
-      "tags": [
-        "ETF/基金"
-      ],
-      "definition": "黄金 ETF、比特币 ETF 与主要基金的申赎、资金流向与发行动态。"
-    },
-    {
-      "slug": "geopolitics",
-      "name": "地缘与避险",
-      "group": "field",
-      "tags": [
-        "地缘政治"
-      ],
-      "definition": "影响市场的地缘事件：冲突、制裁、贸易摩擦与避险情绪的变化。"
-    },
-    {
-      "slug": "us-equities",
-      "name": "美股",
-      "group": "field",
-      "tags": [
-        "美股"
-      ],
-      "definition": "美股大盘与板块的表现、财报季、重要个股与市场结构变化。"
-    },
-    {
-      "slug": "cn-equities",
-      "name": "A股与中概",
-      "group": "field",
-      "tags": [
-        "A股/中概"
-      ],
-      "definition": "A 股与港股的大事、政策与资金动向，以及中概股在美港股的表现。"
+      "aliases": ["美元", "DXY"],
+      "tags": ["美元指数"],
+      "definition": "美元指数的走势与驱动因素，美元强弱与金价的反向联动。"
     },
     {
       "slug": "fx",
       "name": "汇率",
       "group": "field",
-      "tags": [
-        "汇率"
-      ],
-      "definition": "美元指数、人民币、日元与主要货币对的走势与央行干预。"
+      "aliases": ["人民币汇率"],
+      "tags": ["汇率"],
+      "definition": "人民币汇率的变化，及其对国内金价（沪金、金饰价格）的折算影响。"
+    },
+    {
+      "slug": "geopolitics",
+      "name": "地缘与避险",
+      "group": "field",
+      "aliases": ["地缘政治", "避险"],
+      "tags": ["地缘政治"],
+      "definition": "地缘冲突、制裁与大国博弈带来的避险需求，以及事件驱动的金价波动。"
+    },
+    {
+      "slug": "jewelry-demand",
+      "name": "金饰与金条",
+      "group": "field",
+      "aliases": ["金饰", "金条", "金币"],
+      "tags": ["金饰需求", "金条金币"],
+      "definition": "金饰消费、金条金币投资需求的变化，婚庆旺季与零售端的价格动态。"
+    },
+    {
+      "slug": "mine-supply",
+      "name": "金矿与供应",
+      "group": "field",
+      "aliases": ["金矿", "矿产金", "回收金"],
+      "tags": ["金矿供应", "科技用金", "回收金"],
+      "definition": "矿产金产量、矿山项目与成本曲线、金矿公司动态，以及回收金与科技用金的变化。"
+    },
+    {
+      "slug": "us-equities",
+      "name": "美股",
+      "group": "field",
+      "aliases": ["美股"],
+      "tags": ["美股"],
+      "definition": "美股的整体表现与风险偏好变化，风险资产波动时资金的避险去向。"
     },
     {
       "slug": "data-releases",
       "name": "数据发布",
       "group": "genre",
-      "tags": [
-        "数据发布"
-      ],
-      "definition": "CPI、非农、GDP、利率决议等官方数据的正式发布，以及与预期偏离的解读。"
+      "tags": ["数据发布"],
+      "definition": "官方数据的发布与解读：利率决议、CPI、非农、GDP，以及央行储备与供需统计。"
     },
     {
       "slug": "policy",
       "name": "政策监管",
       "group": "genre",
-      "tags": [
-        "政策/监管"
-      ],
-      "definition": "财政政策、金融监管、立法与执法：从关税到牌照的一切政策落地。"
+      "tags": ["政策/监管"],
+      "definition": "影响黄金市场的政策与监管：进出口政策、交易所规则、行业监管动态。"
     },
     {
       "slug": "market-moves",
       "name": "行情异动",
       "group": "genre",
-      "tags": [
-        "市场异动"
-      ],
-      "definition": "创纪录的新高新低、单日剧烈波动与异常行情的记录与解读。"
+      "tags": ["行情异动"],
+      "definition": "金价的异动时刻：大涨大跌、关键点位突破、创历史新高或阶段新低。"
     },
     {
       "slug": "institution-news",
       "name": "机构动态",
       "group": "genre",
-      "tags": [
-        "机构动态"
-      ],
-      "definition": "投行、基金、交易所与矿业公司的财报、人事、并购与业务大事。"
+      "tags": ["机构动态"],
+      "definition": "机构的经营动态与大事：金矿公司的财报并购、交易所与机构的人事调整。"
     },
     {
       "slug": "analysis",
       "name": "观点分析",
       "group": "genre",
-      "tags": [
-        "观点/分析"
-      ],
-      "definition": "值得读的市场分析：机构研判、复盘与访谈，逻辑和数据都摆得清楚。"
+      "tags": ["观点/分析"],
+      "definition": "机构与评论人对金价的解读、预测与复盘。"
     },
     {
       "slug": "tutorials",
       "name": "教程科普",
       "group": "genre",
-      "tags": [
-        "教程/科普"
-      ],
-      "definition": "拿来就能用的方法：指标怎么读、数据怎么查、新手怎么上手。"
+      "tags": ["教程/科普"],
+      "definition": "黄金投资的方法科普：品种介绍、指标讲解、买入渠道的比较。"
     }
   ]
 }

@@ -80,7 +80,7 @@
       "interval_minutes": 60,
       "tags": [
         "媒体",
-        "贵金属"
+        "金价"
       ],
       "site_fulltext": false,
       "syndicate_fulltext": false
@@ -101,7 +101,7 @@
       "interval_minutes": 60,
       "tags": [
         "媒体",
-        "行情"
+        "行情异动"
       ],
       "site_fulltext": false,
       "syndicate_fulltext": false
@@ -143,17 +143,17 @@
       "interval_minutes": 60,
       "tags": [
         "媒体",
-        "贵金属"
+        "金价"
       ],
       "site_fulltext": false,
       "syndicate_fulltext": false
     },
     {
-      "id": "rss-coindesk",
-      "name": "CoinDesk",
+      "id": "rss-wallstreetcn",
+      "name": "华尔街见闻",
       "kind": "rss",
       "config": {
-        "feedUrl": "https://www.coindesk.com/arc/outboundfeeds/rss/",
+        "feedUrl": "https://dedicated.wallstreetcn.com/rss.xml",
         "_aihot": {
           "initialBackfillLimit": 8
         }
@@ -164,91 +164,7 @@
       "interval_minutes": 60,
       "tags": [
         "媒体",
-        "加密"
-      ],
-      "site_fulltext": false,
-      "syndicate_fulltext": false
-    },
-    {
-      "id": "rss-cointelegraph",
-      "name": "Cointelegraph",
-      "kind": "rss",
-      "config": {
-        "feedUrl": "https://cointelegraph.com/rss",
-        "_aihot": {
-          "initialBackfillLimit": 8
-        }
-      },
-      "tier": "T2",
-      "owner_entity_id": null,
-      "participation_mode": "editorial",
-      "interval_minutes": 60,
-      "tags": [
-        "媒体",
-        "加密"
-      ],
-      "site_fulltext": false,
-      "syndicate_fulltext": false
-    },
-    {
-      "id": "rss-theblock",
-      "name": "The Block",
-      "kind": "rss",
-      "config": {
-        "feedUrl": "https://www.theblock.co/rss.xml",
-        "_aihot": {
-          "initialBackfillLimit": 8
-        }
-      },
-      "tier": "T2",
-      "owner_entity_id": null,
-      "participation_mode": "editorial",
-      "interval_minutes": 60,
-      "tags": [
-        "媒体",
-        "加密"
-      ],
-      "site_fulltext": false,
-      "syndicate_fulltext": false
-    },
-    {
-      "id": "rss-decrypt",
-      "name": "Decrypt",
-      "kind": "rss",
-      "config": {
-        "feedUrl": "https://decrypt.co/feed",
-        "_aihot": {
-          "initialBackfillLimit": 8
-        }
-      },
-      "tier": "T2",
-      "owner_entity_id": null,
-      "participation_mode": "editorial",
-      "interval_minutes": 60,
-      "tags": [
-        "媒体",
-        "加密"
-      ],
-      "site_fulltext": false,
-      "syndicate_fulltext": false
-    },
-    {
-      "id": "rss-bitcoinmagazine",
-      "name": "Bitcoin Magazine",
-      "kind": "rss",
-      "config": {
-        "feedUrl": "https://bitcoinmagazine.com/feed",
-        "_aihot": {
-          "initialBackfillLimit": 8
-        }
-      },
-      "tier": "T2",
-      "owner_entity_id": null,
-      "participation_mode": "editorial",
-      "interval_minutes": 120,
-      "tags": [
-        "媒体",
-        "比特币"
+        "金价"
       ],
       "site_fulltext": false,
       "syndicate_fulltext": false
@@ -374,7 +290,7 @@
       "interval_minutes": 120,
       "tags": [
         "媒体",
-        "贵金属"
+        "黄金"
       ],
       "site_fulltext": false,
       "syndicate_fulltext": false

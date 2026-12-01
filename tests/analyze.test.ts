@@ -73,11 +73,11 @@ const provider = await stub(async (_hit, req) => {
   }
   if (step === "understand") {
     if (marker === "SENSITIVE") return new Reply(400, { contentFilter: [{ level: 1, role: "user" }], error: { code: "1301", message: "系统检测到输入或生成内容可能包含不安全或敏感内容" } });
-    return answer({ itemType: "data_release", authorRole: "principal", tags: ["数据发布", "黄金", "比特币", "不存在的标签"], editorialJudgment: `理由 ${marker}`, titleZh: `理解标题 ${marker}`, summaryZh: `理解摘要 ${marker}。第二句补充一个关键数字。` });
+    return answer({ itemType: "data_release", authorRole: "principal", tags: ["数据发布", "黄金", "白银", "不存在的标签"], editorialJudgment: `理由 ${marker}`, titleZh: `理解标题 ${marker}`, summaryZh: `理解摘要 ${marker}。第二句补充一个关键数字。` });
   }
   if (step === "structure") {
     if (marker === "BAD_STRUCT") return answer("invalid output");
-    return answer({ category: "macro", tags: ["数据发布", "利率"], subjects: ["coinbase", "unknown-co"], scope: "single", fact: { title: `事实 ${marker}`, subject: "美联储", action: "发布", object: "决议", occurredAt: null, evidence: "the Fed released a decision", conditions: [] } });
+    return answer({ category: "macro", tags: ["数据发布", "利率"], subjects: ["sge", "unknown-co"], scope: "single", fact: { title: `事实 ${marker}`, subject: "美联储", action: "发布", object: "决议", occurredAt: null, evidence: "the Fed released a decision", conditions: [] } });
   }
   return answer(`title_zh: 翻译标题 ${marker}\nsummary_zh: 翻译摘要 ${marker}。第二句补充影响。`);
 });
@@ -119,8 +119,8 @@ test("a selected item: prefilter, two scores, the content understanding and the 
   const r = await row(id);
   assert.deepEqual([r.title_zh, r.reason_zh, r.category, r.receipt_ids.length], ["理解标题 CLEAR", "理由 CLEAR", "macro", 5]);
   // Failure case: the writer's independent labels contradict the structural category.
-  assert.deepEqual(r.tags, ["数据发布", "利率", "Coinbase"], "category and tags come from the same structural judgement, plus the verified subject tag");
-  assert.deepEqual(r.subjects, ["coinbase"]);
+  assert.deepEqual(r.tags, ["数据发布", "利率", "上金所"], "category and tags come from the same structural judgement, plus the verified subject tag");
+  assert.deepEqual(r.subjects, ["sge"]);
   assert.deepEqual([r.output.writer, r.output.itemType, r.output.prefilter.label, r.output.fact.title], ["understand", "data_release", "PASS", "事实 CLEAR"]);
   assert.equal(r.output.scope, "single");
   assert.equal(r.output.fact.evidence, "the Fed released a decision");
@@ -203,7 +203,7 @@ test("a near-selected item is written like a selected one; below the floor it is
   const low = await analyzeArticle(lowId);
   assert.deepEqual([low!.output!.selected, low!.output!.titleZh, low!.output!.reasonZh], [false, "翻译标题 LOW", null]);
   assert.deepEqual(calls("LOW").sort(), ["prefilter", "score", "score", "structure", "summarize"]);
-  assert.deepEqual((await row(lowId)).tags, ["数据发布", "利率", "Coinbase"], "structure tags");
+  assert.deepEqual((await row(lowId)).tags, ["数据发布", "利率", "上金所"], "structure tags");
 });
 
 test("the prefilter's BLOCK stops everything; UNKNOWN with material goes on like PASS", async () => {

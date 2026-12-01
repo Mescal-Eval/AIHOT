@@ -1,0 +1,79 @@
+// The market module's backend: the quote poller, K-line maintenance, the evaluate loop and the daily
+// snapshot as cron schedules, the paid source declared for budgets and alerts, the module's model
+// steps, retention and the quote-staleness alert. Registered via site/modules/server.ts.
+import { sql } from "@aihot/backend/db";
+import { defineServerModule } from "@aihot/backend/modules";
+import type { Finding } from "@aihot/backend/notify/feishu";
+import { beijingDate, beijingTime } from "@aihot/contracts/time";
+import { registerMarketRoutes } from "./api/http.ts";
+import { marketAbilities } from "./backend/ability.ts";
+import { refreshIntraday } from "./backend/candles.ts";
+import { runDaily } from "./backend/daily.ts";
+import { evaluate } from "./backend/evaluate.ts";
+import { llmsLines } from "./backend/llms.ts";
+import { PAID_SERVICE } from "./backend/providers/paid.ts";
+import { pollQuotes, quotesAgeMs } from "./backend/quotes.ts";
+import { runSentiment } from "./backend/sentiment.ts";
+
+/** A 1m/5m bar is worth a poll only while the metal trades; weekends and the CME break are quiet. */
+export function goldOpen(now = new Date()): boolean {
+  const date = beijingDate(now);
+  const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+  const hour = Number(beijingTime(now).slice(0, 2));
+  if (weekday === 0) return false; // Sunday
+  if (weekday === 6 && hour >= 6) return false; // Saturday after the close (Beijing)
+  return true;
+}
+
+const collecting = () => process.env.COLLECT_ENABLED === "true";
+
+export const marketServer = defineServerModule({
+  name: "market",
+  http: registerMarketRoutes,
+  providers: {
+    [PAID_SERVICE]: { name: "付费黄金行情", where: "modules/market（MARKET_DATA_PROVIDER）", stops: "预算熔断或密钥失效" },
+  },
+  models: {
+    "market.sentiment": { label: "黄金新闻情绪（多空方向与置信度）", env: "MARKET_SENTIMENT_MODEL", purposes: ["market_sentiment"] },
+    "market.commentary": { label: "关键点短评（触发后写一段中文点评）", env: "MARKET_COMMENTARY_MODEL", purposes: ["market_commentary"] },
+  },
+  schedules: [
+    { name: "market.poll", cron: "* * * * *", missed: "skip", run: pollQuotes, when: collecting },
+    { name: "market.candles", cron: "*/5 * * * *", missed: "skip", run: refreshIntraday, when: collecting },
+    { name: "market.evaluate", cron: "*/5 * * * *", missed: "skip", run: evaluate, when: collecting },
+    { name: "market.sentiment", cron: "*/5 * * * *", missed: "skip", run: () => runSentiment(20), when: collecting },
+    { name: "market.daily", cron: "0 7 * * *", missed: "once", run: runDaily, when: collecting },
+  ],
+  retention: async () => {
+    const oneMinute = await sql`DELETE FROM market_candles WHERE bar = '1m' AND ts < now() - interval '7 days' RETURNING 1`;
+    const fiveMinute = await sql`DELETE FROM market_candles WHERE bar = '5m' AND ts < now() - interval '90 days' RETURNING 1`;
+    const advisories = await sql`DELETE FROM market_advisories WHERE occurred_at < now() - interval '180 days' RETURNING 1`;
+    // Sentiment rows for articles that are no longer public must not keep feeding the stance.
+    const sentiment = await sql`
+      DELETE FROM market_sentiment m
+      USING publications p
+      WHERE m.article_id = p.article_id AND (NOT p.selected OR p.visibility <> 'public') RETURNING 1`;
+    return { marketCandlesDeleted: oneMinute.count + fiveMinute.count, marketAdvisoriesDeleted: advisories.count, marketSentimentDeleted: sentiment.count };
+  },
+  alerts: async () => quoteStalenessFinding(),
+  agent: { abilities: marketAbilities },
+  llms: () => llmsLines,
+});
+
+const STALE_MS = 10 * 60_000;
+
+/** The owner hears once when polling stopped on a trading weekday, before the panels go visibly stale. */
+async function quoteStalenessFinding(): Promise<Finding[]> {
+  if (!goldOpen()) return [];
+  const age = await quotesAgeMs();
+  if (age === null || age < STALE_MS) return [];
+  return [{
+    key: "market-quotes-stale",
+    level: "today",
+    title: "黄金行情轮询停了",
+    impact: "页面上的报价和关键点信号不再更新",
+    heals: "轮询恢复后自动消失",
+    action: "看 worker 的日志里 market.poll 最近的运行结果",
+    detail: `market_quotes 最新的 fetched_at 距今约 ${Math.round(age / 60_000)} 分钟`,
+  }];
+}

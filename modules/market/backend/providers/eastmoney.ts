@@ -1,0 +1,93 @@
+// Eastmoney's push2 endpoints: free, no key; realtime quotes and K-lines for every symbol the
+// module follows (including London spot under secid 122.XAU). Prices arrive fixed-point, scaled
+// by the symbol's f59 digit count (probed live: GC=1, AU=2, XAU=2, US10Y=4). K-line rows are
+// "date,open,close,high,low,volume", Beijing time.
+import { DEFAULT_UA, guardedFetch, requireOk } from "@aihot/backend/lib/http-fetch";
+import { beijingAt } from "@aihot/contracts/time";
+import { BAR_KLT, SYMBOLS, symbolDef, type CandleBar } from "../symbols.ts";
+import type { Candle, Quote } from "./types.ts";
+
+const HEADERS = { "user-agent": DEFAULT_UA };
+const QUOTE_FIELDS = "f43,f44,f45,f46,f57,f58,f59,f60,f86";
+
+interface EastQuote {
+  f43?: number; f44?: number; f45?: number; f46?: number; f57?: string; f58?: string; f59?: number; f60?: number; f86?: number;
+}
+
+function scale(v: number | undefined, digits: number | undefined): number | null {
+  if (v === undefined || !Number.isFinite(v)) return null;
+  return v / 10 ** (digits ?? 2);
+}
+
+export function quoteFromEastData(def: { key: string; name: string }, data: EastQuote): Quote | null {
+  const digits = data.f59;
+  const price = scale(data.f43, digits);
+  if (price === null || price <= 0) return null;
+  const previousClose = scale(data.f60, digits);
+  const open = scale(data.f46, digits);
+  return {
+    symbol: def.key, price,
+    open: open !== null && open > 0 ? open : null,
+    high: scale(data.f44, digits), low: scale(data.f45, digits),
+    previousClose,
+    quoteAt: data.f86 ? new Date(data.f86 * 1000) : new Date(),
+    sourceName: "东方财富",
+  };
+}
+
+/** Fetches every symbol with an eastSecid in parallel (one request each). */
+export async function fetchEastQuotes(): Promise<Quote[]> {
+  const results = await Promise.allSettled(SYMBOLS.filter((s) => s.eastSecid).map(async (s): Promise<Quote | null> => {
+    const res = requireOk(await guardedFetch(
+      `https://push2.eastmoney.com/api/qt/stock/get?secid=${s.eastSecid}&fields=${QUOTE_FIELDS}`,
+      { headers: HEADERS, timeoutMs: 10_000, route: "direct", maxBytes: 64 * 1024 },
+    ), "east quote");
+    const body = JSON.parse(res.text()) as { data?: EastQuote | null };
+    return body.data ? quoteFromEastData(s, body.data) : null;
+  }));
+  return results.flatMap((r) => (r.status === "fulfilled" && r.value ? [r.value] : []));
+}
+
+/** One symbol (the router's fallback path). */
+export async function fetchEastQuote(symbol: string): Promise<Quote | null> {
+  const def = symbolDef(symbol);
+  if (!def?.eastSecid) return null;
+  const res = requireOk(await guardedFetch(
+    `https://push2.eastmoney.com/api/qt/stock/get?secid=${def.eastSecid}&fields=${QUOTE_FIELDS}`,
+    { headers: HEADERS, timeoutMs: 10_000, route: "direct", maxBytes: 64 * 1024 },
+  ), "east quote");
+  const body = JSON.parse(res.text()) as { data?: EastQuote | null };
+  return body.data ? quoteFromEastData(def, body.data) : null;
+}
+
+/** The pure kline-row parser the fetcher shares (fixed-point scaled, Beijing wall-clock). Testable. */
+export function candlesFromEastKlines(symbol: string, bar: CandleBar, rows: string[]): Candle[] {
+  const out: Candle[] = [];
+  for (const row of rows) {
+    const parts = row.split(",");
+    if (parts.length < 5) continue;
+    // Daily rows carry a date, intraday rows "YYYY-MM-DD HH:mm"; both are Beijing wall-clock.
+    const date = parts[0]!.slice(0, 10);
+    const time = parts[0]!.includes(":") ? parts[0]!.slice(11, 16) : "00:00";
+    const ts = beijingAt(date, time);
+    const open = Number(parts[1]); const close = Number(parts[2]);
+    const high = Number(parts[3]); const low = Number(parts[4]);
+    if (![ts.getTime(), open, close, high, low].every(Number.isFinite)) continue;
+    const volume = parts.length > 5 && Number.isFinite(Number(parts[5])) ? Number(parts[5]) : null;
+    out.push({ symbol, bar, ts, open, high, low, close, volume, sourceName: "东方财富" });
+  }
+  return out;
+}
+
+/** Daily and intraday K-lines; `lmt` capped so a backfill pages with fewer, bigger asks. */
+export async function fetchEastCandles(symbol: string, bar: CandleBar, limit: number): Promise<Candle[]> {
+  const def = symbolDef(symbol);
+  if (!def?.eastSecid) return [];
+  const res = requireOk(await guardedFetch(
+    `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${def.eastSecid}&klt=${BAR_KLT[bar]}&fqt=0`
+    + `&fields1=f1,f2,f3&fields2=f51,f52,f53,f54,f55,f56&end=20500101&lmt=${Math.min(Math.max(limit, 1), 1000)}`,
+    { headers: HEADERS, timeoutMs: 20_000, route: "direct", maxBytes: 1024 * 1024 },
+  ), "east kline");
+  const body = JSON.parse(res.text()) as { data?: { klines?: string[] } | null };
+  return candlesFromEastKlines(symbol, bar, body.data?.klines ?? []);
+}
