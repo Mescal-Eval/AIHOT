@@ -37,6 +37,12 @@ const MA_WARMUP = 30;
 const MA_PERIODS = [5, 10, 20] as const;
 const MA_COLORS = ["#e2b454", "#8fb0e8", "#c79be8"];
 
+/** A finite integer inside [min, max]; NaN and Infinity fall back to `fallback`. */
+function clampInt(value: number, min: number, max: number, fallback: number = min): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
 /** A "nice" grid step for a value span, in the chart's own units. */
 function niceStep(span: number): number {
   const raw = span / 5;
@@ -111,9 +117,12 @@ export function Chart({ symbol, digits = 2 }: { symbol: string; digits?: number 
     if (state !== "ok" || width < 160) return null;
     const plotW = width - AXIS_W;
     const fit = Math.max(30, Math.floor(plotW / 3.5));
-    const shown = Math.max(10, Math.min(count ?? fit, candles.length - MA_WARMUP));
-    const start = Math.max(0, candles.length - shown - Math.min(offset, candles.length - shown));
+    // Every window number is forced into a finite integer inside the data: a NaN (a drag whose
+    // slot went stale after a zoom) would otherwise slice to nothing and crash the page.
+    const shown = clampInt(count ?? fit, 10, Math.max(10, candles.length - MA_WARMUP));
+    const start = clampInt(candles.length - shown - offset, 0, candles.length - shown);
     const bars = candles.slice(start, start + shown).map((c, i) => ({ ...c, i }));
+    if (!bars.length) return null;
     const closes = candles.map((c) => c.close);
     const mas = MA_PERIODS.map((n) => maSeries(closes, n).slice(start, start + shown));
     // The volume panel is drawn only when the symbol reports volume (spot gold does not); otherwise
@@ -142,15 +151,17 @@ export function Chart({ symbol, digits = 2 }: { symbol: string; digits?: number 
     return { bars, mas, plotW, priceY, priceAt, priceH, slot, cx, volMax, volTop, grid, ticks, last, newest, shown, start };
   }, [candles, state, width, count, offset]);
 
-  const shown = hover && view ? view.bars[hover.index] ?? view.last : view?.last;
+  // The hovered bar, kept inside the current window: a zoom can shrink the window under the pointer.
+  const hoverBar = hover && view ? view.bars[clampInt(hover.index, 0, view.bars.length - 1)] : undefined;
+  const shown = hoverBar ?? view?.last;
   const fmt = (v: number | null | undefined) => (v === null || v === undefined ? "—" : v.toFixed(digits));
   const changePct = shown ? ((shown.close - shown.open) / shown.open) * 100 : null;
 
   /** Zoom around the bar under the pointer so it stays under the pointer: zooming out adds bars on both sides. */
   const zoom = (factor: number, anchorX: number) => {
-    if (!view) return;
+    if (!view || !Number.isFinite(factor) || !Number.isFinite(anchorX)) return;
     const { shown: before, start } = view;
-    const after = Math.max(10, Math.min(candles.length, Math.round(before * factor)));
+    const after = clampInt(before * factor, 10, candles.length);
     if (after === before) return;
     const anchorFrac = Math.min(1, Math.max(0, anchorX / view.plotW));
     // The bar `anchorFrac` of the way across the window keeps its place in the new window.
@@ -225,21 +236,21 @@ export function Chart({ symbol, digits = 2 }: { symbol: string; digits?: number 
               onPointerDown={(e) => {
                 if (e.button !== 0) return;
                 e.currentTarget.setPointerCapture(e.pointerId);
-                drag.current = { x: e.clientX, offset, slot: view.slot, moved: false };
+                drag.current = { x: e.clientX, offset, slot: 0, moved: false };
               }}
               onPointerMove={(e) => {
                 const rect = e.currentTarget.getBoundingClientRect();
                 const x = e.clientX - rect.left;
-                const index = Math.min(view.bars.length - 1, Math.max(0, Math.floor(x / view.slot)));
-                setHover({ index, y: Math.min(view.priceH, Math.max(0, e.clientY - rect.top)) });
+                setHover({ index: clampInt(Math.floor(x / view.slot), 0, view.bars.length - 1), y: clampInt(e.clientY - rect.top, 0, view.priceH) });
                 const d = drag.current;
                 if (!d) return;
-                // Dragging right brings older bars in: one bar per slot of travel.
-                const bars = Math.round((e.clientX - d.x) / d.slot);
                 if (!d.moved && Math.abs(e.clientX - d.x) < 4) return;
                 d.moved = true;
                 setDragging(true);
-                setOffset(Math.max(0, Math.min(candles.length - view.shown, d.offset + bars)));
+                // Dragging right brings older bars in: one bar per slot of travel, measured in the
+                // current slot (a zoom mid-drag changes it) and kept inside the data.
+                const bars = view.slot > 0 ? Math.round((e.clientX - d.x) / view.slot) : 0;
+                setOffset(clampInt(d.offset + bars, 0, candles.length - view.shown));
               }}
               onPointerUp={(e) => {
                 if (!drag.current?.moved) setHover(null);
@@ -303,7 +314,7 @@ export function Chart({ symbol, digits = 2 }: { symbol: string; digits?: number 
               </g>}
               {/* Crosshair, snapped to the hovered candle; the axis tag follows the pointer. */}
               {hover && (() => {
-                const x = view.cx(view.bars[hover.index]!.i);
+                const x = view.cx(hoverBar!.i);
                 return (
                   <g pointerEvents="none">
                     <line x1={x} x2={x} y1={0} y2={view.volTop !== null ? view.volTop + VOL_H : view.priceH} className="stroke-ink-3" strokeWidth={1} strokeDasharray="2 3" />
