@@ -71,6 +71,12 @@ export function Chart({ symbol, digits = 2 }: { symbol: string; digits?: number 
   const box = useRef<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(0);
   const [hover, setHover] = useState<{ index: number; y: number } | null>(null);
+  // The visible window over the fetched bars: how many bars, and how far its right edge sits from
+  // the newest bar. Wheel zooms `count` around the bar under the cursor; dragging pans `offset`.
+  const [count, setCount] = useState<number | null>(null);
+  const [offset, setOffset] = useState(0);
+  const drag = useRef<{ x: number; offset: number; slot: number; moved: boolean } | null>(null);
+  const [dragging, setDragging] = useState(false);
 
   useEffect(() => {
     const el = box.current;
@@ -86,6 +92,9 @@ export function Chart({ symbol, digits = 2 }: { symbol: string; digits?: number 
   useEffect(() => {
     let alive = true;
     setState("loading");
+    // A new interval starts at its newest bars, fitted to the width.
+    setCount(null);
+    setOffset(0);
     fetch(`/api/v1/market/candles?symbol=${symbol}&interval=${def.key}&limit=${def.points + MA_WARMUP}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((json: { candles?: Candle[] } | null) => {
@@ -102,10 +111,17 @@ export function Chart({ symbol, digits = 2 }: { symbol: string; digits?: number 
     if (state !== "ok" || width < 160) return null;
     const plotW = width - AXIS_W;
     const fit = Math.max(30, Math.floor(plotW / 3.5));
-    const start = Math.max(0, candles.length - fit);
-    const bars = candles.slice(start).map((c, i) => ({ ...c, i }));
+    const shown = Math.max(10, Math.min(count ?? fit, candles.length - MA_WARMUP));
+    const start = Math.max(0, candles.length - shown - Math.min(offset, candles.length - shown));
+    const bars = candles.slice(start, start + shown).map((c, i) => ({ ...c, i }));
     const closes = candles.map((c) => c.close);
-    const mas = MA_PERIODS.map((n) => maSeries(closes, n).slice(start));
+    const mas = MA_PERIODS.map((n) => maSeries(closes, n).slice(start, start + shown));
+    // The volume panel is drawn only when the symbol reports volume (spot gold does not); otherwise
+    // the price panel takes the whole height.
+    const volMax = Math.max(...bars.map((b) => b.volume ?? 0), 0);
+    const hasVolume = volMax > 0;
+    const priceH = hasVolume ? PRICE_H : VOL_TOP + VOL_H;
+    const volTop = hasVolume ? VOL_TOP : null;
     const highs = bars.map((b) => b.high);
     const lows = bars.map((b) => b.low);
     let lo = Math.min(...lows);
@@ -113,22 +129,55 @@ export function Chart({ symbol, digits = 2 }: { symbol: string; digits?: number 
     for (const series of mas) for (const v of series) if (v !== null) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
     const pad = (hi - lo) * 0.05 || hi * 0.01 || 1;
     lo -= pad; hi += pad;
-    const priceY = (p: number) => PRICE_H - ((p - lo) / (hi - lo)) * PRICE_H;
-    const priceAt = (y: number) => lo + (1 - y / PRICE_H) * (hi - lo);
+    const priceY = (p: number) => priceH - ((p - lo) / (hi - lo)) * priceH;
+    const priceAt = (y: number) => lo + (1 - y / priceH) * (hi - lo);
     const slot = plotW / bars.length;
     const cx = (i: number) => i * slot + slot / 2;
-    const volMax = Math.max(...bars.map((b) => b.volume ?? 0), 1);
     const grid: number[] = [];
     for (let p = Math.ceil(lo / niceStep(hi - lo)) * niceStep(hi - lo); p < hi; p += niceStep(hi - lo)) grid.push(p);
     const tickEvery = Math.max(1, Math.ceil(bars.length / 6));
     const ticks = bars.filter((b) => b.i % tickEvery === 0);
     const last = bars.at(-1)!;
-    return { bars, mas, plotW, priceY, priceAt, slot, cx, volMax, grid, ticks, last };
-  }, [candles, state, width]);
+    const newest = offset === 0;
+    return { bars, mas, plotW, priceY, priceAt, priceH, slot, cx, volMax, volTop, grid, ticks, last, newest, shown, start };
+  }, [candles, state, width, count, offset]);
 
   const shown = hover && view ? view.bars[hover.index] ?? view.last : view?.last;
   const fmt = (v: number | null | undefined) => (v === null || v === undefined ? "—" : v.toFixed(digits));
   const changePct = shown ? ((shown.close - shown.open) / shown.open) * 100 : null;
+
+  /** Zoom around the bar under the pointer so it stays under the pointer: zooming out adds bars on both sides. */
+  const zoom = (factor: number, anchorX: number) => {
+    if (!view) return;
+    const { shown: before, start } = view;
+    const after = Math.max(10, Math.min(candles.length, Math.round(before * factor)));
+    if (after === before) return;
+    const anchorFrac = Math.min(1, Math.max(0, anchorX / view.plotW));
+    // The bar `anchorFrac` of the way across the window keeps its place in the new window.
+    const anchorBar = start + anchorFrac * (before - 1);
+    const newStart = Math.round(anchorBar - anchorFrac * (after - 1));
+    const clampedStart = Math.min(Math.max(0, newStart), candles.length - after);
+    setCount(after);
+    setOffset(candles.length - after - clampedStart);
+  };
+
+  // The wheel is handled by a native non-passive listener (React's onWheel is passive, so it cannot
+  // stop the page from scrolling under the chart). Registered once the chart is drawn; it reads the
+  // latest zoom closure through a ref so it never goes stale.
+  const svg = useRef<SVGSVGElement | null>(null);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  useEffect(() => {
+    const el = svg.current;
+    if (!el) return;
+    const onWheelNative = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      zoomRef.current(e.deltaY > 0 ? 1.15 : 1 / 1.15, e.clientX - rect.left);
+    };
+    el.addEventListener("wheel", onWheelNative, { passive: false });
+    return () => el.removeEventListener("wheel", onWheelNative);
+  }, [state === "ok"]);
 
   return (
     <div className="card p-4">
@@ -164,19 +213,41 @@ export function Chart({ symbol, digits = 2 }: { symbol: string; digits?: number 
                 const v = series.at(-1);
                 return <span key={k} style={{ color: MA_COLORS[k]! }}>MA{MA_PERIODS[k]} {v === null || v === undefined ? "—" : v.toFixed(digits)}</span>;
               })}
+              <span className="ml-auto hidden text-ink-4 sm:inline">滚轮缩放 · 拖拽平移 · 双击复位</span>
             </div>
             <svg
+              ref={svg}
               width={width}
               height={H}
-              className="block touch-none"
+              className={`block touch-none ${dragging ? "cursor-grabbing" : "cursor-crosshair"}`}
               aria-label={`伦敦金现${def.label}K线，最新 ${view.last.close.toFixed(digits)}`}
+              onDoubleClick={() => { setCount(null); setOffset(0); }}
+              onPointerDown={(e) => {
+                if (e.button !== 0) return;
+                e.currentTarget.setPointerCapture(e.pointerId);
+                drag.current = { x: e.clientX, offset, slot: view.slot, moved: false };
+              }}
               onPointerMove={(e) => {
                 const rect = e.currentTarget.getBoundingClientRect();
                 const x = e.clientX - rect.left;
                 const index = Math.min(view.bars.length - 1, Math.max(0, Math.floor(x / view.slot)));
-                setHover({ index, y: Math.min(PRICE_H, Math.max(0, e.clientY - rect.top)) });
+                setHover({ index, y: Math.min(view.priceH, Math.max(0, e.clientY - rect.top)) });
+                const d = drag.current;
+                if (!d) return;
+                // Dragging right brings older bars in: one bar per slot of travel.
+                const bars = Math.round((e.clientX - d.x) / d.slot);
+                if (!d.moved && Math.abs(e.clientX - d.x) < 4) return;
+                d.moved = true;
+                setDragging(true);
+                setOffset(Math.max(0, Math.min(candles.length - view.shown, d.offset + bars)));
               }}
-              onPointerLeave={() => setHover(null)}
+              onPointerUp={(e) => {
+                if (!drag.current?.moved) setHover(null);
+                drag.current = null;
+                setDragging(false);
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+              }}
+              onPointerLeave={() => { if (!drag.current) setHover(null); }}
             >
               {/* Price grid and the right-hand axis labels. */}
               {view.grid.map((p) => (
@@ -207,8 +278,8 @@ export function Chart({ symbol, digits = 2 }: { symbol: string; digits?: number 
                 series.forEach((v, i) => { if (v !== null) path += `${path ? "L" : "M"}${view.cx(i).toFixed(1)} ${view.priceY(v).toFixed(1)}`; });
                 return <path key={k} d={path} fill="none" stroke={MA_COLORS[k]!} strokeWidth={1.2} />;
               })}
-              {/* Last price: dashed line across the plot with an axis tag. */}
-              {(() => {
+              {/* Newest price: dashed line across the plot with an axis tag, only while the newest bar is in view. */}
+              {view.newest && (() => {
                 const y = view.priceY(view.last.close);
                 const up = view.last.close >= view.last.open;
                 return (
@@ -219,8 +290,8 @@ export function Chart({ symbol, digits = 2 }: { symbol: string; digits?: number 
                   </g>
                 );
               })()}
-              {/* Volume sub-panel. */}
-              <g>
+              {/* Volume sub-panel, only when the symbol reports volume. */}
+              {view.volTop !== null && <g>
                 {view.bars.map((b) => {
                   const v = b.volume ?? 0;
                   if (v <= 0) return null;
@@ -228,15 +299,15 @@ export function Chart({ symbol, digits = 2 }: { symbol: string; digits?: number 
                   return <rect key={b.i} x={view.cx(b.i) - Math.max(1, Math.floor(view.slot * 0.62)) / 2} y={VOL_TOP + VOL_H - h} width={Math.max(1, Math.floor(view.slot * 0.62))} height={h} fill={b.close >= b.open ? "var(--up)" : "var(--down)"} opacity={0.75} />;
                 })}
                 <line x1={0} x2={view.plotW} y1={VOL_TOP + VOL_H} y2={VOL_TOP + VOL_H} className="stroke-line" strokeWidth={1} shapeRendering="crispEdges" />
-                <text x={view.plotW + 6} y={VOL_TOP + 10} className="fill-ink-4" fontSize={10}>{Math.round(view.volMax).toLocaleString("en-US")}</text>
-              </g>
+                <text x={view.plotW + 6} y={view.volTop + 10} className="fill-ink-4" fontSize={10}>{Math.round(view.volMax).toLocaleString("en-US")}</text>
+              </g>}
               {/* Crosshair, snapped to the hovered candle; the axis tag follows the pointer. */}
               {hover && (() => {
                 const x = view.cx(view.bars[hover.index]!.i);
                 return (
                   <g pointerEvents="none">
-                    <line x1={x} x2={x} y1={0} y2={VOL_TOP + VOL_H} className="stroke-ink-3" strokeWidth={1} strokeDasharray="2 3" />
-                    {hover.y <= PRICE_H && (
+                    <line x1={x} x2={x} y1={0} y2={view.volTop !== null ? view.volTop + VOL_H : view.priceH} className="stroke-ink-3" strokeWidth={1} strokeDasharray="2 3" />
+                    {hover.y <= view.priceH && (
                       <g>
                         <line x1={0} x2={view.plotW} y1={hover.y} y2={hover.y} className="stroke-ink-3" strokeWidth={1} strokeDasharray="2 3" />
                         <rect x={view.plotW + 1} y={hover.y - 8} width={AXIS_W - 4} height={16} rx={2} className="fill-ink-3" />
