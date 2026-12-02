@@ -4,11 +4,17 @@
 // is up, green is down, the last price sits on a dashed line with an axis tag, and hovering a
 // candle shows its OHLC in the info strip instead of a floating tooltip.
 import { useEffect, useMemo, useRef, useState } from "react";
+import { beijingDate, beijingTime } from "@aihot/contracts/time";
 
+// The offered granularities, mainstream order: 1m 5m 15m 60m daily weekly. Each carries its own
+// bar count (how far the window reaches), served by the module's aggregated read layer.
 const RANGES = [
-  { key: "1d", label: "今日", interval: "1m", points: 360 },
-  { key: "5d", label: "五日", interval: "5m", points: 260 },
-  { key: "1y", label: "一年", interval: "1d", points: 320 },
+  { key: "1m", label: "1分", points: 240 },
+  { key: "5m", label: "5分", points: 300 },
+  { key: "15m", label: "15分", points: 400 },
+  { key: "60m", label: "60分", points: 300 },
+  { key: "1d", label: "日线", points: 320 },
+  { key: "1w", label: "周线", points: 150 },
 ] as const;
 
 interface Candle {
@@ -50,14 +56,16 @@ function maSeries(closes: number[], n: number): Array<number | null> {
   return out;
 }
 
+// Labels read in Beijing time (the API stamps bars in UTC ISO); daily and weekly bars name their
+// Beijing day, intraday bars the wall-clock minute, midnight names the day.
 function labelFor(ts: string, interval: string): string {
-  const d = ts.slice(5, 10).replace("-", "/");
-  const time = ts.slice(11, 16);
-  return interval === "1d" ? d : time === "00:00" ? d : time;
+  const day = beijingDate(ts).slice(5).replace("-", "/");
+  const time = beijingTime(ts);
+  return interval === "1d" || interval === "1w" ? day : time === "00:00" ? day : time;
 }
 
 export function Chart({ symbol, digits = 2 }: { symbol: string; digits?: number }) {
-  const [range, setRange] = useState<(typeof RANGES)[number]["key"]>("1d");
+  const [range, setRange] = useState<(typeof RANGES)[number]["key"]>("1m");
   const [candles, setCandles] = useState<Candle[]>([]);
   const [state, setState] = useState<"loading" | "ok" | "empty">("loading");
   const box = useRef<HTMLDivElement | null>(null);
@@ -78,7 +86,7 @@ export function Chart({ symbol, digits = 2 }: { symbol: string; digits?: number 
   useEffect(() => {
     let alive = true;
     setState("loading");
-    fetch(`/api/v1/market/candles?symbol=${symbol}&interval=${def.interval}&limit=${def.points + MA_WARMUP}`)
+    fetch(`/api/v1/market/candles?symbol=${symbol}&interval=${def.key}&limit=${def.points + MA_WARMUP}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((json: { candles?: Candle[] } | null) => {
         if (!alive) return;
@@ -88,7 +96,7 @@ export function Chart({ symbol, digits = 2 }: { symbol: string; digits?: number 
       })
       .catch(() => { if (alive) setState("empty"); });
     return () => { alive = false; };
-  }, [symbol, def.interval, def.points]);
+  }, [symbol, def.key, def.points]);
 
   const view = useMemo(() => {
     if (state !== "ok" || width < 160) return null;
@@ -145,7 +153,7 @@ export function Chart({ symbol, digits = 2 }: { symbol: string; digits?: number 
           <>
             {/* Info strip: the hovered candle's OHLC, or the latest one; MA legend beside it. */}
             <div className="mb-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[12px] tabular-nums">
-              <span className="text-ink-4">{labelFor(shown.ts, def.interval)}</span>
+              <span className="text-ink-4">{labelFor(shown.ts, def.key)}</span>
               <span className="text-ink-3">开 <b className={shown.close >= shown.open ? "font-semibold text-up" : "font-semibold text-down"}>{fmt(shown.open)}</b></span>
               <span className="text-ink-3">高 <b className="text-ink">{fmt(shown.high)}</b></span>
               <span className="text-ink-3">低 <b className="text-ink">{fmt(shown.low)}</b></span>
@@ -240,7 +248,7 @@ export function Chart({ symbol, digits = 2 }: { symbol: string; digits?: number 
               })()}
               {/* Time axis. */}
               {view.ticks.map((b) => (
-                <text key={b.i} x={Math.min(view.cx(b.i), view.plotW - 4)} y={H - 7} fontSize={10} textAnchor="middle" className="fill-ink-4">{labelFor(b.ts, def.interval)}</text>
+                <text key={b.i} x={Math.min(view.cx(b.i), view.plotW - 4)} y={H - 7} fontSize={10} textAnchor="middle" className="fill-ink-4">{labelFor(b.ts, def.key)}</text>
               ))}
             </svg>
           </>

@@ -2,12 +2,12 @@
 // answer goes through the engine's ETag/Cache-Control helpers with the same limits as the v1 news
 // endpoints (max-age + stale-while-revalidate ≤ 360), and only the read layer touches the tables.
 import type { FastifyInstance } from "fastify";
-import { intParam, publicHandler, sendV1 } from "@aihot/api/routes/v1";
+import { enumParam, intParam, publicHandler, sendV1 } from "@aihot/api/routes/v1";
 import { QueryError, sendTextWithEtag, applyPublicHeaders, strictQuery } from "@aihot/api/http/respond";
 import { marketFeed } from "../backend/feed.ts";
-import { dailyCandles, intradayCandles } from "../backend/candles.ts";
+import { intervalCandles, API_INTERVALS, type ApiInterval } from "../backend/candles.ts";
 import { advisoriesForDay, currentLevels, latestQuotes, latestStance, recentAdvisories, storedDaySnapshot, storedDayStance } from "../backend/read.ts";
-import { CANDLE_BARS, SYMBOLS, symbolDef } from "../backend/symbols.ts";
+import { SYMBOLS, symbolDef } from "../backend/symbols.ts";
 
 const CC = {
   quotes: "public, max-age=15, s-maxage=45, must-revalidate",
@@ -24,10 +24,8 @@ function symbolParam(value: string | undefined, fallback: string): string {
   return key;
 }
 
-function barParam(value: string | undefined): "1m" | "5m" | "1d" {
-  const bar = value ?? "1m";
-  if (!(CANDLE_BARS as readonly string[]).includes(bar)) throw new QueryError("interval must be one of: 1m, 5m, 1d.");
-  return bar as "1m" | "5m" | "1d";
+function barParam(value: string | undefined): ApiInterval {
+  return enumParam(value, "interval", API_INTERVALS, "1m");
 }
 
 export function registerMarketRoutes(app: FastifyInstance): void {
@@ -41,12 +39,12 @@ export function registerMarketRoutes(app: FastifyInstance): void {
   app.get("/api/v1/market/candles", publicHandler(async (req, reply) => {
     const q = strictQuery(req, ["symbol", "interval", "limit"]);
     const symbol = symbolParam(q.symbol, "XAUUSD");
-    const bar = barParam(q.interval);
+    const interval = barParam(q.interval);
     const limit = intParam(q.limit, "limit", 10, 1000, 240);
-    // Every bar kind carries its full OHLCV; the chart draws candlesticks from it.
-    const rows = bar === "1d" ? await dailyCandles(symbol, limit) : await intradayCandles(symbol, bar, limit);
-    const candles = rows.map((c) => ({ ts: c.ts.toISOString(), open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume }));
-    return sendV1(req, reply, { symbol, interval: bar, candles }, { etagPrefix: `market-candles-${symbol}-${bar}`, cacheControl: CC.candles, etagOf: { symbol, bar, candles } });
+    // Every offered interval carries its full OHLCV; the chart draws candlesticks from it.
+    const candles = (await intervalCandles(symbol, interval, limit))
+      .map((c) => ({ ts: c.ts.toISOString(), open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume }));
+    return sendV1(req, reply, { symbol, interval, candles }, { etagPrefix: `market-candles-${symbol}-${interval}`, cacheControl: CC.candles, etagOf: { symbol, interval, candles } });
   }));
 
   app.get("/api/v1/market/levels", publicHandler(async (req, reply) => {
