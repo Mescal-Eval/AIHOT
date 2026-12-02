@@ -12,6 +12,7 @@ import { EmptyState } from "@aihot/web/components/ui/Page";
 import { Chart } from "./Chart";
 import { QuoteCards } from "./QuoteCards";
 import { Advisories } from "./Advisories";
+import { Drivers } from "./Drivers";
 
 export const handle: Screen = { tab: "market", name: "行情" };
 export { pageHeaders as headers };
@@ -28,17 +29,19 @@ interface PageData {
   day: string | null;
   stance: { stance: string; stanceLabel: string; technical: number; sentiment: number; reasons: string[] } | null;
   advisories: Array<{ id: number; title: string; comment: string | null; body: string; occurredAt: string; strength: number }>;
+  drivers: { bullish: number; bearish: number; neutral: number; items: Array<{ articleId: string; title: string; direction: "bullish" | "bearish" | "neutral"; drivers: string[]; classifiedAt: string }> } | null;
 }
 
 export async function loader({ request }: { request: Request }) {
-  const [levelsBody, stanceBody, advisoriesBody] = await Promise.all([
+  const [levelsBody, stanceBody, advisoriesBody, driversBody] = await Promise.all([
     loadOr404<{ levels: PageData["levels"]; metrics: PageData["metrics"]; day: string | null }>("/api/v1/market/levels?symbol=XAUUSD", { signal: request.signal }),
     loadOr404<{ stance: PageData["stance"] }>("/api/v1/market/stance?symbol=XAUUSD", { signal: request.signal }),
     loadOr404<{ advisories: PageData["advisories"] }>("/api/v1/market/advisories?limit=20", { signal: request.signal }),
+    loadOr404<{ drivers: PageData["drivers"] }>("/api/v1/market/drivers", { signal: request.signal }),
   ]);
   return cachedPage(30, {
     levels: levelsBody.levels, metrics: levelsBody.metrics, day: levelsBody.day,
-    stance: stanceBody.stance, advisories: advisoriesBody.advisories,
+    stance: stanceBody.stance, advisories: advisoriesBody.advisories, drivers: driversBody.drivers,
   });
 }
 
@@ -112,6 +115,8 @@ export default function MarketPage() {
           <EmptyState title="还没有倾向快照">数据就绪后每天随关键位一起更新。</EmptyState>
         )}
       </section>
+
+      <Drivers data={data.drivers} />
 
       <Advisories items={data.advisories} />
 

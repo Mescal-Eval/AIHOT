@@ -3,7 +3,7 @@
 import { SITE } from "@aihot/site";
 import { beijingStamp } from "@aihot/contracts/time";
 import { z } from "zod";
-import { latestQuotes, recentAdvisories, currentLevels, latestStance } from "./read.ts";
+import { latestQuotes, recentAdvisories, currentLevels, latestStance, recentDrivers } from "./read.ts";
 import { stanceZh } from "./stance.ts";
 
 const DISCLAIMER = "报价与关键点由规则自动计算，可能有延迟或错误，不构成投资建议。";
@@ -14,10 +14,10 @@ function quoteLine(q: { name: string; price: number; digits: number; changePerce
   return `- ${q.name}：${q.price.toFixed(q.digits)}${q.unit ? ` ${q.unit}` : ""}${change}${mark}`;
 }
 
-/** "现在行情如何" 的完整回答：报价、关键位、倾向、最近的信号。 */
+/** "现在行情如何" 的完整回答：报价、关键位、倾向、今天的新闻驱动、最近的信号。 */
 export async function marketAnswer(): Promise<string> {
-  const [quotes, levels, stance, advisories] = await Promise.all([
-    latestQuotes(), currentLevels("XAUUSD"), latestStance("XAUUSD"), recentAdvisories(8),
+  const [quotes, levels, stance, advisories, drivers] = await Promise.all([
+    latestQuotes(), currentLevels("XAUUSD"), latestStance("XAUUSD"), recentAdvisories(8), recentDrivers(24),
   ]);
   const lines: string[] = [`## ${SITE.name}黄金行情（${beijingStamp(new Date())}）`, ""];
   if (!quotes.length) {
@@ -39,6 +39,11 @@ export async function marketAnswer(): Promise<string> {
   if (stance) {
     lines.push("", "### 综合倾向", "");
     lines.push(`${stance.day}：${stanceZh(stance.stance)}（技术 ${stance.technical.toFixed(2)}，新闻情绪 ${stance.sentiment.toFixed(2)}）。${stance.reasons.join("；")}。`);
+  }
+  const driversTotal = drivers.bullish + drivers.bearish + drivers.neutral;
+  if (driversTotal > 0) {
+    lines.push("", `### 今日新闻驱动（近 24 小时 ${driversTotal} 条）`, "");
+    lines.push(`利多 ${drivers.bullish} · 利空 ${drivers.bearish} · 中性 ${drivers.neutral}。`);
   }
   if (advisories.length) {
     lines.push("", "### 最近的信号", "");

@@ -6,7 +6,7 @@ import { after, before, test } from "node:test";
 import { sql } from "@aihot/backend/db";
 import { closeDb } from "@aihot/backend/db";
 import { storeQuotes } from "../backend/quotes.ts";
-import { latestQuotes, advisoriesForDay, currentLevels } from "../backend/read.ts";
+import { latestQuotes, advisoriesForDay, currentLevels, recentDrivers } from "../backend/read.ts";
 import { intradayCandles } from "../backend/candles.ts";
 import { marketServer } from "../server.ts";
 import type { RoutedQuote } from "../backend/providers/router.ts";
@@ -115,6 +115,37 @@ test("retention prunes old intraday bars and dead sentiment", async () => {
   assert.ok(result.marketCandlesDeleted >= 1);
   const [left] = await sql<{ n: number }[]>`SELECT count(*) AS n FROM market_candles WHERE bar = '1m' AND ts < now() - interval '7 days'`;
   assert.equal(left!.n, 0);
+});
+
+test("recentDrivers counts only public selected news, newest first", async () => {
+  await sql`INSERT INTO sources (id, name, kind, tier) VALUES ('drv-src', '驱动测试源', 'rss', 'T1') ON CONFLICT (id) DO NOTHING`;
+  await sql`
+    INSERT INTO articles (id, source_id, identity_key, url, title, discovered_at, timeline_at)
+    VALUES
+      ('drv-1', 'drv-src', 'drv-1', 'https://e.org/drv-1', 't', now(), now()),
+      ('drv-2', 'drv-src', 'drv-2', 'https://e.org/drv-2', 't', now(), now()),
+      ('drv-3', 'drv-src', 'drv-3', 'https://e.org/drv-3', 't', now(), now())
+    ON CONFLICT (id) DO NOTHING`;
+  await sql`
+    INSERT INTO publications (article_id, source_id, title, url, discovered_at, timeline_at, sort_at, selected, eligible, visibility, channel, tags)
+    VALUES
+      ('drv-1', 'drv-src', '利好新闻', 'https://e.org/drv-1', now(), now(), now(), true, true, 'public', 'news', '{}'),
+      ('drv-2', 'drv-src', '利空新闻', 'https://e.org/drv-2', now(), now(), now(), true, true, 'public', 'news', '{}'),
+      ('drv-3', 'drv-src', '未选新闻', 'https://e.org/drv-3', now(), now(), now(), false, true, 'public', 'news', '{}')
+    ON CONFLICT (article_id) DO NOTHING`;
+  await sql`
+    INSERT INTO market_sentiment (article_id, direction, confidence, horizon, drivers, model)
+    VALUES
+      ('drv-1', 'bullish', 0.8, 'days', '["央行购金","降息预期"]', 'm'),
+      ('drv-2', 'bearish', 0.7, 'days', '["美元走强"]', 'm'),
+      ('drv-3', 'bullish', 0.9, 'days', '["不该计入"]', 'm')
+    ON CONFLICT (article_id) DO NOTHING`;
+  const d = await recentDrivers(24);
+  assert.equal(d.bullish, 1);
+  assert.equal(d.bearish, 1);
+  assert.equal(d.neutral, 0);
+  assert.equal(d.items.length, 2);
+  assert.equal(d.items[0]!.drivers.includes("降息预期"), true);
 });
 
 test("content push with the valve off records the delivery as skipped", async () => {

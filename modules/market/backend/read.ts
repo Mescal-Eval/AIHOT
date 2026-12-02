@@ -159,5 +159,41 @@ export async function latestStance(symbol: string): Promise<StanceRow | null> {
   return { ...row, stanceLabel: stanceZh(row.stance) };
 }
 
+// ── Today's drivers: what the selected news says, per the sentiment classifier ──────────
+
+export interface DriverItem {
+  articleId: string;
+  title: string;
+  direction: "bullish" | "bearish" | "neutral";
+  drivers: string[];
+  classifiedAt: Date;
+}
+
+export interface DriversSummary {
+  bullish: number;
+  bearish: number;
+  neutral: number;
+  items: DriverItem[];
+}
+
+/** Selected news of the last `hours` with its classified direction: the "today's drivers" card. */
+export async function recentDrivers(hours = 24): Promise<DriversSummary> {
+  const rows = await sql<{ article_id: string; title: string; direction: "bullish" | "bearish" | "neutral"; drivers: string[]; classified_at: Date }[]>`
+    SELECT p.article_id, p.title, m.direction, m.drivers, m.classified_at
+    FROM market_sentiment m JOIN publications p ON p.article_id = m.article_id
+    WHERE p.selected AND p.visibility = 'public' AND m.classified_at > now() - make_interval(hours => ${hours})
+    ORDER BY m.classified_at DESC LIMIT 40`;
+  const items: DriverItem[] = rows.map((r) => ({
+    articleId: r.article_id, title: r.title, direction: r.direction,
+    drivers: Array.isArray(r.drivers) ? r.drivers.slice(0, 3) : [], classifiedAt: r.classified_at,
+  }));
+  return {
+    bullish: items.filter((i) => i.direction === "bullish").length,
+    bearish: items.filter((i) => i.direction === "bearish").length,
+    neutral: items.filter((i) => i.direction === "neutral").length,
+    items,
+  };
+}
+
 export { intradayCandles, dailyCandles };
 export type { LevelSet };

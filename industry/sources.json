@@ -65,69 +65,6 @@
       "syndicate_fulltext": false
     },
     {
-      "id": "rss-investing-gold",
-      "name": "Investing 黄金商品",
-      "kind": "rss",
-      "config": {
-        "feedUrl": "https://cn.investing.com/rss/news_11.rss",
-        "_aihot": {
-          "initialBackfillLimit": 8
-        }
-      },
-      "tier": "T2",
-      "owner_entity_id": null,
-      "participation_mode": "editorial",
-      "interval_minutes": 60,
-      "tags": [
-        "媒体",
-        "金价"
-      ],
-      "site_fulltext": false,
-      "syndicate_fulltext": false
-    },
-    {
-      "id": "rss-investing-commodities",
-      "name": "Investing.com 大宗商品",
-      "kind": "rss",
-      "config": {
-        "feedUrl": "https://www.investing.com/rss/commodities.rss",
-        "_aihot": {
-          "initialBackfillLimit": 8
-        }
-      },
-      "tier": "T2",
-      "owner_entity_id": null,
-      "participation_mode": "editorial",
-      "interval_minutes": 60,
-      "tags": [
-        "媒体",
-        "行情异动"
-      ],
-      "site_fulltext": false,
-      "syndicate_fulltext": false
-    },
-    {
-      "id": "rss-investing-news",
-      "name": "Investing.com 财经新闻",
-      "kind": "rss",
-      "config": {
-        "feedUrl": "https://www.investing.com/rss/news.rss",
-        "_aihot": {
-          "initialBackfillLimit": 8
-        }
-      },
-      "tier": "T2",
-      "owner_entity_id": null,
-      "participation_mode": "editorial",
-      "interval_minutes": 60,
-      "tags": [
-        "媒体",
-        "宏观"
-      ],
-      "site_fulltext": false,
-      "syndicate_fulltext": false
-    },
-    {
       "id": "rss-fxstreet-news",
       "name": "FXStreet 财经快讯",
       "kind": "rss",

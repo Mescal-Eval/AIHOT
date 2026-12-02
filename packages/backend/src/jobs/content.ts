@@ -202,7 +202,16 @@ async function afterFailure(articleId: string, revision: number, error: unknown)
 }
 
 export async function registerContentJobs(boss: PgBoss) {
-  await work(boss, QUEUES.analyze, { localConcurrency: 6, pollingIntervalSeconds: 2 }, ({ articleId, attemptTag }) => processArticle(articleId, { attemptTag }));
+  // Articles analysed at once. Each one runs up to three model requests side by side (two scores
+  // and the structure step), so a plan with a low concurrency ceiling (a coding plan, which
+  // refuses with 429 above it) sets ANALYZE_CONCURRENCY lower; the default suits ordinary plans.
+  await work(boss, QUEUES.analyze, { localConcurrency: analyzeConcurrency(), pollingIntervalSeconds: 2 }, ({ articleId, attemptTag }) => processArticle(articleId, { attemptTag }));
+}
+
+/** ANALYZE_CONCURRENCY (integer 1–32, default 6). */
+function analyzeConcurrency(): number {
+  const parsed = Number.parseInt(process.env.ANALYZE_CONCURRENCY ?? "6", 10);
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 32 ? parsed : 6;
 }
 
 /**
