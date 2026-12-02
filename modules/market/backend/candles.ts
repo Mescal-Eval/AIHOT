@@ -72,10 +72,10 @@ export async function dailyCandles(symbol: string, limit = DAILY_HISTORY_BARS): 
   return rows.reverse().map((r) => ({ ts: r.ts, open: r.open, high: r.high, low: r.low, close: r.close, volume: r.volume }));
 }
 
-/** Intraday closes (1m), oldest first, for the panel's sparkline. */
-export async function intradayCloses(symbol: string, bar: "1m" | "5m", limit: number): Promise<Array<{ ts: Date; close: number }>> {
-  const rows = await sql<{ ts: Date; close: number }[]>`
-    SELECT ts, close FROM market_candles
+/** Intraday bars with their full OHLCV, oldest first, for the panel's chart. */
+export async function intradayCandles(symbol: string, bar: "1m" | "5m", limit: number): Promise<Array<{ ts: Date; open: number; high: number; low: number; close: number; volume: number | null }>> {
+  const rows = await sql<{ ts: Date; open: number; high: number; low: number; close: number; volume: number | null }[]>`
+    SELECT ts, open, high, low, close, volume FROM market_candles
     WHERE symbol = ${symbol} AND bar = ${bar} ORDER BY ts DESC LIMIT ${limit}`;
   return rows.reverse();
 }

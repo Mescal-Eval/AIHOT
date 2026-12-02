@@ -24,8 +24,9 @@ export function QuoteCards() {
   useEffect(() => {
     let alive = true;
     let timer: number | undefined;
-    const read = () => {
-      if (document.visibilityState !== "visible") {
+    // The first read always runs (a hidden tab must still show data); later polls wait for visibility.
+    const read = (first = false) => {
+      if (!first && document.visibilityState !== "visible") {
         timer = window.setTimeout(read, POLL_MS);
         return;
       }
@@ -37,8 +38,16 @@ export function QuoteCards() {
         })
         .catch(() => { if (alive) timer = window.setTimeout(read, POLL_MS); });
     };
-    read();
-    return () => { alive = false; if (timer) window.clearTimeout(timer); };
+    read(true);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") { if (timer) window.clearTimeout(timer); read(); }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      alive = false;
+      if (timer) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, []);
   if (!quotes.length) {
     return <div className="card p-4 text-[13px] text-ink-4">正在读取报价…（若长时间为空，行情采集尚未开始）</div>;

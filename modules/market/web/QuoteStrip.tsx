@@ -24,8 +24,9 @@ export function QuoteStrip() {
     if (!home) return;
     let alive = true;
     let timer: number | undefined;
-    const read = () => {
-      if (document.visibilityState !== "visible") {
+    // The first read always runs (a hidden tab must still show data); later polls wait for visibility.
+    const read = (first = false) => {
+      if (!first && document.visibilityState !== "visible") {
         timer = window.setTimeout(read, POLL_MS);
         return;
       }
@@ -37,8 +38,16 @@ export function QuoteStrip() {
         })
         .catch(() => { if (alive) timer = window.setTimeout(read, POLL_MS); });
     };
-    read();
-    return () => { alive = false; if (timer) window.clearTimeout(timer); };
+    read(true);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") { if (timer) window.clearTimeout(timer); read(); }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      alive = false;
+      if (timer) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [home]);
   if (!home || !quotes.length) return null;
   return (

@@ -5,7 +5,7 @@ import type { FastifyInstance } from "fastify";
 import { intParam, publicHandler, sendV1 } from "@aihot/api/routes/v1";
 import { QueryError, sendTextWithEtag, applyPublicHeaders, strictQuery } from "@aihot/api/http/respond";
 import { marketFeed } from "../backend/feed.ts";
-import { dailyCandles, intradayCloses } from "../backend/candles.ts";
+import { dailyCandles, intradayCandles } from "../backend/candles.ts";
 import { advisoriesForDay, currentLevels, latestQuotes, latestStance, recentAdvisories, storedDaySnapshot, storedDayStance } from "../backend/read.ts";
 import { CANDLE_BARS, SYMBOLS, symbolDef } from "../backend/symbols.ts";
 
@@ -43,11 +43,9 @@ export function registerMarketRoutes(app: FastifyInstance): void {
     const symbol = symbolParam(q.symbol, "XAUUSD");
     const bar = barParam(q.interval);
     const limit = intParam(q.limit, "limit", 10, 1000, 240);
-    // Intraday closes come back close-only (that is all the providers give for intraday here);
-    // daily bars carry the full OHLCV.
-    const candles = bar === "1d"
-      ? (await dailyCandles(symbol, limit)).map((c) => ({ ts: c.ts.toISOString(), open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume }))
-      : (await intradayCloses(symbol, bar, limit)).map((c) => ({ ts: c.ts.toISOString(), open: c.close, high: c.close, low: c.close, close: c.close, volume: null }));
+    // Every bar kind carries its full OHLCV; the chart draws candlesticks from it.
+    const rows = bar === "1d" ? await dailyCandles(symbol, limit) : await intradayCandles(symbol, bar, limit);
+    const candles = rows.map((c) => ({ ts: c.ts.toISOString(), open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume }));
     return sendV1(req, reply, { symbol, interval: bar, candles }, { etagPrefix: `market-candles-${symbol}-${bar}`, cacheControl: CC.candles, etagOf: { symbol, bar, candles } });
   }));
 

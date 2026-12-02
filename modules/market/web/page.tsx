@@ -56,7 +56,7 @@ export default function MarketPage() {
   const data = useLoaderData() as PageData;
   const stanceLabel = data.stance?.stanceLabel ?? ({ bullish: "偏多", bearish: "偏空", range: "震荡" } as Record<string, string>)[data.stance?.stance ?? ""];
   return (
-    <main className="mx-auto w-full max-w-[1100px] px-4 pb-16 pt-5 lg:px-6">
+    <div className="mx-auto w-full max-w-[1100px] px-4 pb-16 pt-5 lg:px-6">
       <header className="mb-5">
         <h1 className="text-[22px] font-bold text-ink">黄金行情</h1>
         <p className="mt-1 text-[13.5px] text-ink-3">伦敦金现、COMEX 期金、国内金价与驱动品种的实时报价；关键位与信号由规则自动计算。</p>
@@ -118,6 +118,6 @@ export default function MarketPage() {
       <p className="mt-6 text-[12px] leading-relaxed text-ink-4">
         本页报价与关键点由程序依据公开行情数据自动计算，可能有延迟、错误或中断，仅供参考，不构成任何投资建议。数据来源：{data.day ? "东方财富、新浪财经" : "东方财富、新浪财经"}（配置付费源时含 GoldAPI/metals.dev）。最后更新 {beijingStamp(new Date())}。
       </p>
-    </main>
+    </div>
   );
 }

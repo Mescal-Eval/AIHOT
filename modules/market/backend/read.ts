@@ -2,7 +2,7 @@
 // through these functions and nowhere else, like publication/ does for the news side.
 import { sql } from "@aihot/backend/db";
 import { addDays, beijingMidnight } from "@aihot/contracts/time";
-import { dailyCandles, intradayCloses } from "./candles.ts";
+import { dailyCandles, intradayCandles } from "./candles.ts";
 import { keyLevels, type LevelSet } from "./levels.ts";
 import { stanceZh, type StanceWord } from "./stance.ts";
 import { symbolDef } from "./symbols.ts";
@@ -159,5 +159,5 @@ export async function latestStance(symbol: string): Promise<StanceRow | null> {
   return { ...row, stanceLabel: stanceZh(row.stance) };
 }
 
-export { intradayCloses, dailyCandles };
+export { intradayCandles, dailyCandles };
 export type { LevelSet };

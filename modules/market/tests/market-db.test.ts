@@ -7,6 +7,7 @@ import { sql } from "@aihot/backend/db";
 import { closeDb } from "@aihot/backend/db";
 import { storeQuotes } from "../backend/quotes.ts";
 import { latestQuotes, advisoriesForDay, currentLevels } from "../backend/read.ts";
+import { intradayCandles } from "../backend/candles.ts";
 import { marketServer } from "../server.ts";
 import type { RoutedQuote } from "../backend/providers/router.ts";
 
@@ -70,6 +71,22 @@ test("advisoriesForDay keeps one Beijing calendar day", async () => {
   const day2 = await advisoriesForDay("XAUUSD", "2026-12-02");
   assert.equal(day2.length, 1);
   assert.equal(day2[0]!.rule, "near_level");
+});
+
+test("intraday candles come back with their full OHLCV, oldest first", async () => {
+  await sql`
+    INSERT INTO market_candles (symbol, bar, ts, open, high, low, close, volume, source_name)
+    VALUES
+      ('XAUUSD', '5m', '2026-12-01T14:00:00+08:00', 3650, 3655, 3648, 3654, 91, '东方财富'),
+      ('XAUUSD', '5m', '2026-12-01T14:05:00+08:00', 3654, 3658, 3651, 3656, 77, '东方财富')
+    ON CONFLICT (symbol, bar, ts) DO NOTHING`;
+  const bars = await intradayCandles("XAUUSD", "5m", 10);
+  assert.equal(bars.length, 2);
+  assert.deepEqual(
+    bars.map((b) => ({ o: b.open, h: b.high, l: b.low, c: b.close, v: b.volume })),
+    [{ o: 3650, h: 3655, l: 3648, c: 3654, v: 91 }, { o: 3654, h: 3658, l: 3651, c: 3656, v: 77 }],
+  );
+  assert.equal(bars[0]!.ts.toISOString(), new Date("2026-12-01T14:00:00+08:00").toISOString());
 });
 
 test("currentLevels reads today's stored snapshot, and falls back to computing", async () => {
