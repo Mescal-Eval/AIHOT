@@ -11,6 +11,7 @@ import { refreshIntraday } from "./backend/candles.ts";
 import { runDaily } from "./backend/daily.ts";
 import { evaluate } from "./backend/evaluate.ts";
 import { llmsLines } from "./backend/llms.ts";
+import { refreshMacro } from "./backend/macro.ts";
 import { PAID_SERVICE } from "./backend/providers/paid.ts";
 import { pollQuotes, quotesAgeMs } from "./backend/quotes.ts";
 import { runSentiment } from "./backend/sentiment.ts";
@@ -42,6 +43,7 @@ export const marketServer = defineServerModule({
     { name: "market.candles", cron: "*/5 * * * *", missed: "skip", run: refreshIntraday, when: collecting },
     { name: "market.evaluate", cron: "*/5 * * * *", missed: "skip", run: evaluate, when: collecting },
     { name: "market.sentiment", cron: "*/5 * * * *", missed: "skip", run: () => runSentiment(20), when: collecting },
+    { name: "market.macro", cron: "30 9 * * *", missed: "skip", run: refreshMacro, when: collecting },
     { name: "market.daily", cron: "0 7 * * *", missed: "once", run: runDaily, when: collecting },
   ],
   retention: async () => {
@@ -55,7 +57,7 @@ export const marketServer = defineServerModule({
       WHERE m.article_id = p.article_id AND (NOT p.selected OR p.visibility <> 'public') RETURNING 1`;
     return { marketCandlesDeleted: oneMinute.count + fiveMinute.count, marketAdvisoriesDeleted: advisories.count, marketSentimentDeleted: sentiment.count };
   },
-  alerts: async () => quoteStalenessFinding(),
+  alerts: async () => [...(await quoteStalenessFinding()), ...(await macroStalenessFinding())],
   agent: { abilities: marketAbilities },
   llms: () => llmsLines,
 });
@@ -75,5 +77,24 @@ async function quoteStalenessFinding(): Promise<Finding[]> {
     heals: "轮询恢复后自动消失",
     action: "看 worker 的日志里 market.poll 最近的运行结果",
     detail: `market_quotes 最新的 fetched_at 距今约 ${Math.round(age / 60_000)} 分钟`,
+  }];
+}
+
+const MACRO_STALE_DAYS = 4;
+
+/** The macro feed is daily (COT weekly); a few days of silence means the fetch broke. */
+async function macroStalenessFinding(): Promise<Finding[]> {
+  const [row] = await sql<{ days: number | null }[]>`
+    SELECT EXTRACT(EPOCH FROM (now() - max(fetched_at))) / 86400 AS days FROM market_macro`;
+  const days = row?.days === null || row?.days === undefined ? null : Number(row.days);
+  if (days === null || days < MACRO_STALE_DAYS) return [];
+  return [{
+    key: "market-macro-stale",
+    level: "later",
+    title: "宏观数据停更了",
+    impact: "量化参考面板的实际利率与 COT 仓位不再更新",
+    heals: "market.macro 任务恢复后自动消失",
+    action: "看 worker 的日志里 market.macro 最近的运行结果",
+    detail: `market_macro 最新的 fetched_at 距今约 ${Math.floor(days)} 天`,
   }];
 }

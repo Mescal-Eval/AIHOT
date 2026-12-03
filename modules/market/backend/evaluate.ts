@@ -8,7 +8,7 @@ import { recentHeadlines, writeComment } from "./commentary.ts";
 import { keyLevels, type LevelSet } from "./levels.ts";
 import { recentSentiment } from "./sentiment.ts";
 import { stanceZh, buildStance } from "./stance.ts";
-import { runRules, type Advisory } from "./rules.ts";
+import { runRules, runMacroRules, PUSH_RULES, type Advisory } from "./rules.ts";
 import { symbolDef } from "./symbols.ts";
 
 const EVAL_SYMBOLS = ["XAUUSD", "GC"] as const;
@@ -87,11 +87,15 @@ export async function evaluate(now = new Date()): Promise<EvaluateResult> {
       ? (await sql<{ change_percent: number | null }[]>`SELECT change_percent FROM market_quotes WHERE symbol = 'DXY'`)[0]
       : undefined;
     const prevSnapshot = await previousIndicators(symbol);
-    const advisories = runRules({
-      symbol, quote: { symbol, price: quoteRow.price, open: quoteRow.open, high: null, low: null, previousClose: quoteRow.previous_close, quoteAt: now, sourceName: "db" },
-      bars, levels, roundStep: def.roundStep, previous: prevSnapshot,
-      dxy: dxyRow ? { changePercent: dxyRow.change_percent } : null,
-    });
+    const advisories = [
+      ...runRules({
+        symbol, quote: { symbol, price: quoteRow.price, open: quoteRow.open, high: null, low: null, previousClose: quoteRow.previous_close, quoteAt: now, sourceName: "db" },
+        bars, levels, roundStep: def.roundStep, previous: prevSnapshot,
+        dxy: dxyRow ? { changePercent: dxyRow.change_percent } : null,
+      }),
+      // Gold-specific macro signals run once per cycle, attached to the gold spot symbol only.
+      ...(symbol === "XAUUSD" ? runMacroRules(await macroRuleInput(quoteRow.price)) : []),
+    ];
     for (const a of advisories) {
       if (!(await cooled(symbol, a.rule, now))) continue;
       const stanceResult = buildStance(symbol, now.toISOString().slice(0, 10), bars, levels, sentiment, now);
@@ -109,7 +113,9 @@ export async function evaluate(now = new Date()): Promise<EvaluateResult> {
       const id = await saveAdvisory(symbol, a, comment, now);
       if (id === null) continue;
       let pushed = false;
-      if (a.strength >= 2) {
+      // Push discipline: only the rules on the whitelist are worth a ping (see PUSH_RULES); the
+      // rest live on the page's signal list as context.
+      if (a.strength >= 2 && PUSH_RULES.has(a.rule)) {
         const results = await deliverContent({
           subjectKind: "market_advisory",
           subjectId: `market:${id}`,
@@ -124,6 +130,18 @@ export async function evaluate(now = new Date()): Promise<EvaluateResult> {
     }
   }
   return { fired };
+}
+
+/** Stored macro series for the macro rules (empty when the macro job has not run yet). */
+async function macroRuleInput(price: number): Promise<{ cot: Array<{ day: string; value: number }>; realYield: Array<{ day: string; value: number }>; price: number }> {
+  const rows = await sql<{ series: string; day: string; value: number }[]>`
+    SELECT series, to_char(day, 'YYYY-MM-DD') AS day, value FROM market_macro
+    WHERE series IN ('cot_gold_net_long', 'real_yield_10y') ORDER BY day`;
+  return {
+    cot: rows.filter((r) => r.series === "cot_gold_net_long").map((r) => ({ day: r.day, value: r.value })),
+    realYield: rows.filter((r) => r.series === "real_yield_10y").map((r) => ({ day: r.day, value: r.value })),
+    price,
+  };
 }
 
 async function previousIndicators(symbol: string): Promise<{ rsi: number | null; histogram: number | null; realizedVol: number | null } | null> {

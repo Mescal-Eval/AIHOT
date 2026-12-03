@@ -29,6 +29,57 @@ export interface Advisory {
   body: string;
 }
 
+/**
+ * Rules whose advisories are worth a push (strength permitting). The rest fire as page context
+ * only: near-level, MACD turns and band touches are the same lines any free chart draws — pushing
+ * them reads as noise and drowns the events that matter (the user-facing bar for "参考价值").
+ */
+export const PUSH_RULES: ReadonlySet<string> = new Set(["breakout", "breakdown", "big_move", "cot_shift", "real_yield_jump", "dxy_divergence"]);
+
+export interface MacroRuleInput {
+  /** Weekly COT series (day = Beijing Monday of the report), oldest first. */
+  cot: Array<{ day: string; value: number }>;
+  /** Daily 10-year real yield, oldest first. */
+  realYield: Array<{ day: string; value: number }>;
+  price: number;
+}
+
+/** Gold-specific macro signals: positioning shifts and real-rate jumps, both quantified. */
+export function runMacroRules(input: MacroRuleInput): Advisory[] {
+  const out: Advisory[] = [];
+  const cot = input.cot;
+  if (cot.length >= 3) {
+    const latest = cot.at(-1)!;
+    const prev = cot.at(-2)!;
+    const weekly = latest.value - prev.value;
+    // A five-figure weekly swing is institutional repositioning, not drift.
+    if (Math.abs(weekly) >= 10000) {
+      const history = cot.slice(0, -1).map((p) => p.value);
+      const below = history.filter((v) => v < latest.value).length;
+      const pct = Math.round((below / Math.max(history.length, 1)) * 100);
+      out.push({
+        rule: "cot_shift", direction: weekly > 0 ? "up" : "down", strength: 2, price: input.price, level: null,
+        title: `COT 基金净多头周变 ${weekly > 0 ? "+" : ""}${weekly.toLocaleString("en-US")} 手`,
+        body: `COMEX 管理基金净多头最新为 ${latest.value.toLocaleString("en-US")} 手（${latest.day} 报告，覆盖周二仓位），较前周变化 ${weekly > 0 ? "+" : ""}${weekly.toLocaleString("en-US")} 手，处于近一年约 ${pct}% 分位。`,
+      });
+    }
+  }
+  const y = input.realYield;
+  if (y.length >= 2) {
+    const latest = y.at(-1)!;
+    const prev = y.at(-2)!;
+    const deltaBp = Math.round((latest.value - prev.value) * 100);
+    if (Math.abs(deltaBp) >= 10) {
+      out.push({
+        rule: "real_yield_jump", direction: deltaBp > 0 ? "down" : "up", strength: 2, price: input.price, level: null,
+        title: `10年实际利率单日${deltaBp > 0 ? "上行" : "下行"} ${Math.abs(deltaBp)}bp`,
+        body: `实际利率收于 ${latest.value.toFixed(2)}%（${deltaBp > 0 ? "+" : ""}${deltaBp}bp）。实际利率是黄金定价的第一锚，单日十基点以上的跳动通常解释当日金价方向。`,
+      });
+    }
+  }
+  return out;
+}
+
 const PCT = (v: number | null | undefined) => (v === null || v === undefined ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(2)}%`);
 
 export function runRules(input: RuleInput): Advisory[] {

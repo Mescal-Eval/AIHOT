@@ -13,6 +13,7 @@ import { Chart } from "./Chart";
 import { QuoteCards } from "./QuoteCards";
 import { Advisories } from "./Advisories";
 import { Drivers } from "./Drivers";
+import { Macro } from "./Macro";
 
 export const handle: Screen = { tab: "market", name: "行情" };
 export { pageHeaders as headers };
@@ -29,19 +30,21 @@ interface PageData {
   day: string | null;
   stance: { stance: string; stanceLabel: string; technical: number; sentiment: number; reasons: string[] } | null;
   advisories: Array<{ id: number; title: string; comment: string | null; body: string; occurredAt: string; strength: number }>;
+  macro: { updated: string | null; rates: Array<{ key: string; label: string; unit: string; latest: number; delta: number | null; note: string }>; cot: { key: string; label: string; unit: string; latest: number; delta: number | null; note: string } | null; nextEvents: Array<{ day: string; label: string; exact: boolean }> } | null;
   drivers: { bullish: number; bearish: number; neutral: number; items: Array<{ articleId: string; title: string; direction: "bullish" | "bearish" | "neutral"; drivers: string[]; classifiedAt: string }> } | null;
 }
 
 export async function loader({ request }: { request: Request }) {
-  const [levelsBody, stanceBody, advisoriesBody, driversBody] = await Promise.all([
+  const [levelsBody, stanceBody, advisoriesBody, driversBody, macroBody] = await Promise.all([
     loadOr404<{ levels: PageData["levels"]; metrics: PageData["metrics"]; day: string | null }>("/api/v1/market/levels?symbol=XAUUSD", { signal: request.signal }),
     loadOr404<{ stance: PageData["stance"] }>("/api/v1/market/stance?symbol=XAUUSD", { signal: request.signal }),
     loadOr404<{ advisories: PageData["advisories"] }>("/api/v1/market/advisories?limit=20", { signal: request.signal }),
     loadOr404<{ drivers: PageData["drivers"] }>("/api/v1/market/drivers", { signal: request.signal }),
+    loadOr404<PageData["macro"]>("/api/v1/market/macro", { signal: request.signal }),
   ]);
   return cachedPage(30, {
     levels: levelsBody.levels, metrics: levelsBody.metrics, day: levelsBody.day,
-    stance: stanceBody.stance, advisories: advisoriesBody.advisories, drivers: driversBody.drivers,
+    stance: stanceBody.stance, advisories: advisoriesBody.advisories, drivers: driversBody.drivers, macro: macroBody ?? null,
   });
 }
 
@@ -117,6 +120,8 @@ export default function MarketPage() {
       </section>
 
       <Drivers data={data.drivers} />
+
+      <Macro data={data.macro} />
 
       <Advisories items={data.advisories} />
 

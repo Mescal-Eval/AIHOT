@@ -197,3 +197,12 @@ export async function recentDrivers(hours = 24): Promise<DriversSummary> {
 
 export { intradayCandles, dailyCandles };
 export type { LevelSet };
+
+export interface MacroPoint { day: string; value: number }
+
+export async function macroSeriesPoints(series: string, limit = 200): Promise<MacroPoint[]> {
+  const rows = await sql<{ day: string; value: number }[]>`
+    SELECT to_char(day, 'YYYY-MM-DD') AS day, value FROM market_macro
+    WHERE series = ${series} ORDER BY day DESC LIMIT ${limit}`;
+  return rows.reverse();
+}
