@@ -9,6 +9,7 @@ import { keyLevels, type LevelSet } from "./levels.ts";
 import { recentSentiment } from "./sentiment.ts";
 import { stanceZh, buildStance } from "./stance.ts";
 import { runRules, runMacroRules, PUSH_RULES, type Advisory } from "./rules.ts";
+import { computePremium } from "./macro.ts";
 import { symbolDef } from "./symbols.ts";
 
 const EVAL_SYMBOLS = ["XAUUSD", "GC"] as const;
@@ -21,6 +22,7 @@ const COOLDOWN_MS: Record<string, number> = {
   vol_spike: hours(12),
   big_move: hours(4),
   dxy_divergence: hours(8),
+  shfe_premium: hours(12),
 };
 
 async function cooled(symbol: string, rule: string, now: Date): Promise<boolean> {
@@ -94,7 +96,7 @@ export async function evaluate(now = new Date()): Promise<EvaluateResult> {
         dxy: dxyRow ? { changePercent: dxyRow.change_percent } : null,
       }),
       // Gold-specific macro signals run once per cycle, attached to the gold spot symbol only.
-      ...(symbol === "XAUUSD" ? runMacroRules(await macroRuleInput(quoteRow.price)) : []),
+      ...(symbol === "XAUUSD" ? runMacroRules({ ...(await macroRuleInput(quoteRow.price)), premiumPercent: await shfePremiumPercent() }) : []),
     ];
     for (const a of advisories) {
       if (!(await cooled(symbol, a.rule, now))) continue;
@@ -130,6 +132,14 @@ export async function evaluate(now = new Date()): Promise<EvaluateResult> {
     }
   }
   return { fired };
+}
+
+/** 沪金对国际价的溢价%（报价缺失时 null）。 */
+async function shfePremiumPercent(): Promise<number | null> {
+  const rows = await sql<{ symbol: string; price: number }[]>`
+    SELECT symbol, price FROM market_quotes WHERE symbol IN ('AU0', 'XAUUSD', 'USDCNY')`;
+  const priceOf = (s: string) => rows.find((r) => r.symbol === s)?.price ?? 0;
+  return computePremium(priceOf("AU0"), priceOf("XAUUSD"), priceOf("USDCNY"))?.percent ?? null;
 }
 
 /** Stored macro series for the macro rules (empty when the macro job has not run yet). */

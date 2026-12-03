@@ -81,6 +81,22 @@ export async function refreshMacro(now = new Date()): Promise<MacroFetchResult> 
   };
 }
 
+// ── 沪金溢价：国内价与国际价的差，中国需求的独有信号 ─────────────────────────────────────
+
+export interface ShfePremium { percent: number; implied: number; au0: number; note: string }
+
+/** 沪金对国际价的溢价%：AU0（元/克）÷（XAUUSD × 汇率 ÷ 31.1035）− 1。正=国内溢价（需求强）。 */
+export function computePremium(au0: number, xauUsd: number, usdcny: number): ShfePremium | null {
+  if (!(au0 > 0 && xauUsd > 0 && usdcny > 0)) return null;
+  const implied = (xauUsd * usdcny) / 31.1035; // 美元/盎司 → 元/克
+  const percent = (au0 / implied - 1) * 100;
+  let note: string;
+  if (percent >= 1.5) note = `国内较国际溢价 ${percent.toFixed(2)}%，内盘需求偏强`;
+  else if (percent <= -1.5) note = `国内较国际贴水 ${Math.abs(percent).toFixed(2)}%，内盘需求偏弱`;
+  else note = `内外盘价差 ${percent > 0 ? "+" : ""}${percent.toFixed(2)}%，处于正常区间`;
+  return { percent, implied, au0, note };
+}
+
 // ── Interpretation ──────────────────────────────────────────────────────────────────────
 
 export interface MacroPoint { day: string; value: number }
@@ -140,10 +156,11 @@ export interface MacroSnapshot {
   updated: string | null;
   rates: MacroSeriesView[];
   cot: MacroSeriesView | null;
+  premium: ShfePremium | null;
   nextEvents: Array<{ day: string; label: string; exact: boolean }>;
 }
 
-/** The dashboard's read face: latest values, deltas and one-line notes. */
+/** The dashboard's read face: latest values, deltas and one-line notes, plus the SHFE premium. */
 export async function macroSnapshot(now = new Date()): Promise<MacroSnapshot> {
   const rows = await sql<{ series: string; day: string; value: number }[]>`
     SELECT series, to_char(day, 'YYYY-MM-DD') AS day, value FROM market_macro ORDER BY day`;
@@ -151,9 +168,13 @@ export async function macroSnapshot(now = new Date()): Promise<MacroSnapshot> {
   const rates = interpretRates(bySeries(SERIES.realYield), bySeries(SERIES.breakeven));
   const cotPoints = bySeries(SERIES.cotNetLong);
   const cot = cotPoints.length >= 2 ? interpretCot(cotPoints) : null;
+  const quotes = await sql<{ symbol: string; price: number }[]>`
+    SELECT symbol, price FROM market_quotes WHERE symbol IN ('AU0', 'XAUUSD', 'USDCNY')`;
+  const priceOf = (key: string) => quotes.find((q) => q.symbol === key)?.price ?? null;
+  const premium = computePremium(priceOf("AU0") ?? 0, priceOf("XAUUSD") ?? 0, priceOf("USDCNY") ?? 0);
   const [updated] = await sql<{ fetched: string | null }[]>`
     SELECT to_char(max(fetched_at) AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI') AS fetched FROM market_macro`;
-  return { updated: updated?.fetched ?? null, rates, cot, nextEvents: upcomingEvents(now) };
+  return { updated: updated?.fetched ?? null, rates, cot, premium, nextEvents: upcomingEvents(now) };
 }
 
 // ── Data calendar ───────────────────────────────────────────────────────────────────────

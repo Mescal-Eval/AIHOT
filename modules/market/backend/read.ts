@@ -198,6 +198,31 @@ export async function recentDrivers(hours = 24): Promise<DriversSummary> {
 export { intradayCandles, dailyCandles };
 export type { LevelSet };
 
+export interface SignalPerformanceRow {
+  rule: string;
+  total: number;
+  success: number;
+  fail: number;
+  pending: number;
+  rate: number | null;
+}
+
+/** 命中率复盘：窗口内已触发满 3 个交易日的突破/跌破信号，第三日收盘仍在方向一侧算站住。 */
+export async function signalPerformance(days = 30): Promise<{ windowDays: number; rules: SignalPerformanceRow[] }> {
+  const signals = await sql<{ rule: string; direction: "up" | "down"; level: number | null; occurred_at: Date }[]>`
+    SELECT rule, direction, level, occurred_at FROM market_advisories
+    WHERE rule IN ('breakout', 'breakdown') AND occurred_at > now() - make_interval(days => ${days})
+    ORDER BY occurred_at`;
+  const bars = await dailyCandles("XAUUSD", 60);
+  const { aggregateSignalPerformance } = await import("./rules.ts");
+  const rules = aggregateSignalPerformance(
+    signals.map((s) => ({ rule: s.rule, direction: s.direction, level: s.level, occurredAt: s.occurred_at.toISOString() })),
+    bars.map((b) => ({ ts: b.ts, close: b.close })),
+  );
+  return { windowDays: days, rules };
+}
+
+
 export interface MacroPoint { day: string; value: number }
 
 export async function macroSeriesPoints(series: string, limit = 200): Promise<MacroPoint[]> {

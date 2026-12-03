@@ -7,7 +7,7 @@ import { QueryError, sendTextWithEtag, applyPublicHeaders, strictQuery } from "@
 import { marketFeed } from "../backend/feed.ts";
 import { intervalCandles, API_INTERVALS, type ApiInterval } from "../backend/candles.ts";
 import { macroSnapshot } from "../backend/macro.ts";
-import { advisoriesForDay, currentLevels, latestQuotes, latestStance, recentAdvisories, recentDrivers, storedDaySnapshot, storedDayStance } from "../backend/read.ts";
+import { advisoriesForDay, currentLevels, latestQuotes, latestStance, recentAdvisories, recentDrivers, signalPerformance, storedDaySnapshot, storedDayStance } from "../backend/read.ts";
 import { SYMBOLS, symbolDef } from "../backend/symbols.ts";
 
 const CC = {
@@ -71,6 +71,13 @@ export function registerMarketRoutes(app: FastifyInstance): void {
     const hours = intParam(q.hours, "hours", 1, 168, 24);
     const drivers = await recentDrivers(hours);
     return sendV1(req, reply, { hours, drivers }, { etagPrefix: "market-drivers", cacheControl: CC.advisories, etagOf: { drivers } });
+  }));
+
+  app.get("/api/v1/market/performance", publicHandler(async (req, reply) => {
+    const q = strictQuery(req, ["days"]);
+    const days = intParam(q.days, "days", 7, 180, 30);
+    const performance = await signalPerformance(days);
+    return sendV1(req, reply, performance, { etagPrefix: `market-perf-${days}`, cacheControl: CC.advisories, etagOf: { performance } });
   }));
 
   app.get("/api/v1/market/macro", publicHandler(async (req, reply) => {

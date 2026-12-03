@@ -2,6 +2,7 @@
 // and stance, the recent advisories, and the disclaimer everywhere. Server loader carries only the
 // slowly changing parts (levels, stance, advisories); prices never sit in a shared cache.
 import { useLoaderData } from "react-router";
+import { useEffect, useState } from "react";
 import { SEO_TITLES, subjectAfter } from "@aihot/site";
 import { beijingStamp } from "@aihot/contracts/time";
 import { cachedPage, loadOr404, pageHeaders } from "@aihot/web/lib/api.server";
@@ -31,20 +32,22 @@ interface PageData {
   stance: { stance: string; stanceLabel: string; technical: number; sentiment: number; reasons: string[] } | null;
   advisories: Array<{ id: number; title: string; comment: string | null; body: string; occurredAt: string; strength: number }>;
   macro: { updated: string | null; rates: Array<{ key: string; label: string; unit: string; latest: number; delta: number | null; note: string }>; cot: { key: string; label: string; unit: string; latest: number; delta: number | null; note: string } | null; nextEvents: Array<{ day: string; label: string; exact: boolean }> } | null;
+  performance: { windowDays: number; rules: Array<{ rule: string; total: number; success: number; fail: number; pending: number; rate: number | null }> } | null;
   drivers: { bullish: number; bearish: number; neutral: number; items: Array<{ articleId: string; title: string; direction: "bullish" | "bearish" | "neutral"; drivers: string[]; classifiedAt: string }> } | null;
 }
 
 export async function loader({ request }: { request: Request }) {
-  const [levelsBody, stanceBody, advisoriesBody, driversBody, macroBody] = await Promise.all([
+  const [levelsBody, stanceBody, advisoriesBody, driversBody, performanceBody, macroBody] = await Promise.all([
     loadOr404<{ levels: PageData["levels"]; metrics: PageData["metrics"]; day: string | null }>("/api/v1/market/levels?symbol=XAUUSD", { signal: request.signal }),
     loadOr404<{ stance: PageData["stance"] }>("/api/v1/market/stance?symbol=XAUUSD", { signal: request.signal }),
     loadOr404<{ advisories: PageData["advisories"] }>("/api/v1/market/advisories?limit=20", { signal: request.signal }),
     loadOr404<{ drivers: PageData["drivers"] }>("/api/v1/market/drivers", { signal: request.signal }),
+    loadOr404<PageData["performance"]>("/api/v1/market/performance?days=30", { signal: request.signal }),
     loadOr404<PageData["macro"]>("/api/v1/market/macro", { signal: request.signal }),
   ]);
   return cachedPage(30, {
     levels: levelsBody.levels, metrics: levelsBody.metrics, day: levelsBody.day,
-    stance: stanceBody.stance, advisories: advisoriesBody.advisories, drivers: driversBody.drivers, macro: macroBody ?? null,
+    stance: stanceBody.stance, advisories: advisoriesBody.advisories, drivers: driversBody.drivers, macro: macroBody ?? null, performance: performanceBody ?? null,
   });
 }
 
@@ -58,8 +61,32 @@ export function meta({ loaderData }: { loaderData?: PageData }) {
   });
 }
 
+// 品种切换只换 图表与关键位（各自客户端按品种拉取）；综合倾向与驱动始终基于伦敦金现。
+const CHART_SYMBOLS = [
+  { key: "XAUUSD", label: "伦敦金现" },
+  { key: "GC", label: "COMEX 期金" },
+  { key: "AU0", label: "沪金主连" },
+  { key: "AU9999", label: "黄金9999" },
+] as const;
+
 export default function MarketPage() {
   const data = useLoaderData() as PageData;
+  const [symbol, setSymbol] = useState("XAUUSD");
+  const [levels, setLevels] = useState<PageData["levels"]>(data.levels);
+  const [levelsDay, setLevelsDay] = useState(data.day);
+  const symbolMeta = CHART_SYMBOLS.find((s) => s.key === symbol)!;
+  // 切品种或首次进入：非默认品种客户端拉取（页面本身仍是共享缓存的 SSR）。
+  useEffect(() => {
+    if (symbol === "XAUUSD") { setLevels(data.levels); setLevelsDay(data.day); return; }
+    let alive = true;
+    fetch(`/api/v1/market/levels?symbol=${symbol}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json: { levels: PageData["levels"]; day: string | null } | null) => {
+        if (alive && json) { setLevels(json.levels); setLevelsDay(json.day); }
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [symbol, data.levels, data.day]);
   const stanceLabel = data.stance?.stanceLabel ?? ({ bullish: "偏多", bearish: "偏空", range: "震荡" } as Record<string, string>)[data.stance?.stance ?? ""];
   return (
     <div className="mx-auto w-full max-w-[1100px] px-4 pb-16 pt-5 lg:px-6">
@@ -70,14 +97,28 @@ export default function MarketPage() {
 
       <QuoteCards />
 
+      <div className="mt-4 flex gap-1" role="tablist" aria-label="品种">
+        {CHART_SYMBOLS.map((s) => (
+          <button
+            key={s.key}
+            role="tab"
+            aria-selected={s.key === symbol}
+            onClick={() => setSymbol(s.key)}
+            className={`min-h-7 rounded-full px-3 text-[13px] transition-colors ${s.key === symbol ? "bg-accent-soft font-medium text-accent" : "text-ink-3 hover:bg-well"}`}
+          >
+            {s.label}
+          </button>
+        ))}
+      </div>
+
       <div className="mt-4 grid gap-4 @[760px]:grid-cols-[1.2fr_1fr]">
-        <Chart symbol="XAUUSD" />
+        <Chart symbol={symbol} />
 
         <section className="card p-4">
-          <h2 className="mb-3 text-[15px] font-semibold text-ink">关键位 {data.day ? <span className="text-[12px] font-normal text-ink-4">{data.day}</span> : null}</h2>
-          {data.levels ? (
+          <h2 className="mb-3 text-[15px] font-semibold text-ink">{symbolMeta.label}关键位 {levelsDay ? <span className="text-[12px] font-normal text-ink-4">{levelsDay}</span> : null}</h2>
+          {levels ? (
             <div className="space-y-2 text-[13.5px]">
-              {data.levels.resistance.slice().reverse().map((l) => (
+              {levels.resistance.slice().reverse().map((l) => (
                 <p key={`r${l.price}`} className="flex justify-between border-b border-line-soft pb-1.5">
                   <span className="text-ink-3">{l.kind}</span>
                   <span className="tabular-nums text-ink">{Number(l.price).toFixed(2)}</span>
@@ -85,18 +126,18 @@ export default function MarketPage() {
               ))}
               <p className="flex justify-between border-b border-line pb-1.5">
                 <span className="font-medium text-accent">参考价</span>
-                <span className="tabular-nums font-semibold text-ink">{Number(data.levels.reference).toFixed(2)}</span>
+                <span className="tabular-nums font-semibold text-ink">{Number(levels.reference).toFixed(2)}</span>
               </p>
-              {data.levels.support.map((l) => (
+              {levels.support.map((l) => (
                 <p key={`s${l.price}`} className="flex justify-between border-b border-line-soft pb-1.5">
                   <span className="text-ink-3">{l.kind}</span>
                   <span className="tabular-nums text-ink">{Number(l.price).toFixed(2)}</span>
                 </p>
               ))}
-              {data.levels.pivot != null && (
+              {levels.pivot != null && (
                 <p className="flex justify-between">
                   <span className="text-ink-3">今日枢轴点</span>
-                  <span className="tabular-nums text-ink">{Number(data.levels.pivot).toFixed(2)}</span>
+                  <span className="tabular-nums text-ink">{Number(levels.pivot).toFixed(2)}</span>
                 </p>
               )}
             </div>
@@ -123,7 +164,7 @@ export default function MarketPage() {
 
       <Macro data={data.macro} />
 
-      <Advisories items={data.advisories} />
+      <Advisories items={data.advisories} performance={data.performance} />
 
       <p className="mt-6 text-[12px] leading-relaxed text-ink-4">
         本页报价与关键点由程序依据公开行情数据自动计算，可能有延迟、错误或中断，仅供参考，不构成任何投资建议。数据来源：{data.day ? "东方财富、新浪财经" : "东方财富、新浪财经"}（配置付费源时含 GoldAPI/metals.dev）。最后更新 {beijingStamp(new Date())}。

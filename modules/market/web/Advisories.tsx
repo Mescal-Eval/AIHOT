@@ -11,7 +11,15 @@ interface Advisory {
 
 const STRENGTH_LABEL = ["", "关注", "信号", "重要"];
 
-export function Advisories({ items }: { items: Advisory[] }) {
+interface Performance {
+  windowDays: number;
+  rules: Array<{ rule: string; total: number; success: number; fail: number; pending: number; rate: number | null }>;
+}
+
+const RULE_ZH: Record<string, string> = { breakout: "向上突破", breakdown: "向下跌破" };
+const pctText = (rate: number | null) => (rate === null ? "—" : `${Math.round(rate * 100)}%`);
+
+export function Advisories({ items, performance }: { items: Advisory[]; performance: Performance | null }) {
   return (
     <section className="card mt-4 p-4">
       <h2 className="mb-3 text-[15px] font-semibold text-ink">关键点信号</h2>
@@ -29,6 +37,22 @@ export function Advisories({ items }: { items: Advisory[] }) {
             </li>
           ))}
         </ul>
+      )}
+      {performance && performance.rules.length > 0 && (
+        <div className="mt-3 border-t border-line-soft pt-2.5">
+          <p className="mb-1 text-[12px] font-medium text-ink-3">命中率复盘（近 {performance.windowDays} 天，第三日收盘仍在方向一侧算站住）</p>
+          <ul className="space-y-0.5">
+            {performance.rules.map((r) => (
+              <li key={r.rule} className="flex items-baseline justify-between text-[12.5px] tabular-nums">
+                <span className="text-ink-3">{RULE_ZH[r.rule] ?? r.rule} {r.total} 次</span>
+                <span className="text-ink-2">
+                  站住 {pctText(r.rate)}
+                  {r.pending > 0 && <span className="ml-1 text-ink-4">待验证 {r.pending}</span>}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       <p className="mt-3 border-t border-line-soft pt-2 text-[12px] text-ink-4">信号由规则自动计算，不构成投资建议；RSS 订阅：<a href="/feed/market.xml" className="underline-offset-2 hover:underline">/feed/market.xml</a></p>
     </section>

@@ -34,17 +34,53 @@ export interface Advisory {
  * only: near-level, MACD turns and band touches are the same lines any free chart draws — pushing
  * them reads as noise and drowns the events that matter (the user-facing bar for "参考价值").
  */
-export const PUSH_RULES: ReadonlySet<string> = new Set(["breakout", "breakdown", "big_move", "cot_shift", "real_yield_jump", "dxy_divergence"]);
+export const PUSH_RULES: ReadonlySet<string> = new Set(["breakout", "breakdown", "big_move", "cot_shift", "real_yield_jump", "dxy_divergence", "shfe_premium"]);
+
+export interface SignalRecord { rule: string; direction: "up" | "down"; level: number | null; occurredAt: string }
+
+export type SignalVerdict = "success" | "fail" | "pending";
+
+/**
+ * A breakout/breakdown signal stands when the third daily close after it is still beyond the
+ * broken level; fewer than four future bars reads as pending and stays out of the rate.
+ */
+export function signalVerdict(signal: SignalRecord, bars: Array<{ ts: Date; close: number }>): SignalVerdict {
+  const start = Date.parse(signal.occurredAt);
+  const after = bars.filter((b) => b.ts.getTime() >= start - 12 * 3600_000);
+  if (after.length < 4) return "pending";
+  const up = signal.direction === "up";
+  const day3 = after[3]!.close;
+  const beyond = up ? day3 >= signal.level! : day3 <= signal.level!;
+  return beyond ? "success" : "fail";
+}
+
+export interface SignalStat { rule: string; total: number; success: number; fail: number; pending: number; rate: number | null }
+
+export function aggregateSignalPerformance(signals: SignalRecord[], bars: Array<{ ts: Date; close: number }>): SignalStat[] {
+  const byRule = new Map<string, SignalStat>();
+  for (const s of signals) {
+    const stat = byRule.get(s.rule) ?? { rule: s.rule, total: 0, success: 0, fail: 0, pending: 0, rate: null };
+    const verdict = signalVerdict(s, bars);
+    stat.total++;
+    if (verdict === "success") stat.success++;
+    else if (verdict === "fail") stat.fail++;
+    else stat.pending++;
+    byRule.set(s.rule, stat);
+  }
+  return [...byRule.values()].map((s) => ({ ...s, rate: s.success + s.fail > 0 ? s.success / (s.success + s.fail) : null }));
+}
 
 export interface MacroRuleInput {
   /** Weekly COT series (day = Beijing Monday of the report), oldest first. */
   cot: Array<{ day: string; value: number }>;
   /** Daily 10-year real yield, oldest first. */
   realYield: Array<{ day: string; value: number }>;
+  /** 沪金对国际价的溢价%（正=国内溢价），null = 任一报价缺失。 */
+  premiumPercent: number | null;
   price: number;
 }
 
-/** Gold-specific macro signals: positioning shifts and real-rate jumps, both quantified. */
+/** Gold-specific macro signals: positioning shifts, real-rate jumps and the SHFE premium. */
 export function runMacroRules(input: MacroRuleInput): Advisory[] {
   const out: Advisory[] = [];
   const cot = input.cot;
@@ -63,6 +99,14 @@ export function runMacroRules(input: MacroRuleInput): Advisory[] {
         body: `COMEX 管理基金净多头最新为 ${latest.value.toLocaleString("en-US")} 手（${latest.day} 报告，覆盖周二仓位），较前周变化 ${weekly > 0 ? "+" : ""}${weekly.toLocaleString("en-US")} 手，处于近一年约 ${pct}% 分位。`,
       });
     }
+  }
+  if (input.premiumPercent !== null && Math.abs(input.premiumPercent) >= 1.5) {
+    const high = input.premiumPercent > 0;
+    out.push({
+      rule: "shfe_premium", direction: high ? "up" : "down", strength: 2, price: input.price, level: null,
+      title: `沪金${high ? "溢价" : "贴水"}扩大至 ${Math.abs(input.premiumPercent).toFixed(2)}%`,
+      body: `沪金较国际价${high ? "溢价" : "贴水"} ${Math.abs(input.premiumPercent).toFixed(2)}%，${high ? "国内实物需求偏强，通常给内盘金价额外支撑" : "国内需求偏弱或供给充裕，内盘相对承压"}。`,
+    });
   }
   const y = input.realYield;
   if (y.length >= 2) {
