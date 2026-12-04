@@ -1,15 +1,20 @@
 // The module's database behaviour: quote upserts never go backwards in time, the read layer serves
 // what was stored, a day's advisories keep to that Beijing day, the report block reads the day before,
-// retention prunes old bars, and the content push records the advisory as skipped while the channel valve is off.
+// a rule read off stored data is commented once, retention prunes old bars, and the content push records
+// the advisory as skipped while the channel valve is off.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { sql } from "@aihot/backend/db";
 import { closeDb } from "@aihot/backend/db";
+import { installModules, serverModules } from "@aihot/backend/modules";
+import { addDays, beijingMidnight } from "@aihot/contracts/time";
+import { stub } from "../../../tests/setup.ts";
 import { storeQuotes } from "../backend/quotes.ts";
+import { evaluate, twinFired } from "../backend/evaluate.ts";
+import { goldMarketBackground } from "../backend/score-context.ts";
 import { dayReport, lastClosedBar, latestQuotes, advisoriesForDay, currentLevels, recentDrivers } from "../backend/read.ts";
 import { intradayCandles } from "../backend/candles.ts";
 import { marketServer } from "../server.ts";
-import { twinFired } from "../backend/evaluate.ts";
 import type { RoutedQuote } from "../backend/providers/router.ts";
 
 const at = (iso: string) => new Date(iso);
@@ -112,6 +117,79 @@ test("one event on London spot and on COMEX is news once: its twin inside the wi
   assert.ok(!(await twinFired("XAUUSD", breakout, new Date(at.getTime() + 31 * 60_000))), "half an hour later is another event");
   assert.ok(!(await twinFired("XAUUSD", { rule: "breakout", direction: "down", variant: undefined }, at)), "the other direction is another event");
   assert.ok(!(await twinFired("GC", breakout, at)), "nothing on the futures side yet");
+});
+
+test("a rule read off stored data is commented once: the advisory is claimed before the model is asked", async () => {
+  let asked = 0;
+  const provider = await stub(() => {
+    asked++;
+    return { id: "stub-comment", choices: [{ message: { content: JSON.stringify({ comment: "实际利率收于 2.12%，较前一交易日上行 12bp，这一信号在常见分析里通常被解读为压制金价。" }) } }], usage: { prompt_tokens: 1, completion_tokens: 1 } };
+  });
+  const env = { LLM_BASE_URL: process.env.LLM_BASE_URL, LLM_API_KEY: process.env.LLM_API_KEY, LLM_MODEL: process.env.LLM_MODEL, MODEL_CALLS_ENABLED: process.env.MODEL_CALLS_ENABLED };
+  Object.assign(process.env, { LLM_BASE_URL: `${provider.url}/v1`, LLM_API_KEY: "test-key", LLM_MODEL: "test-model", MODEL_CALLS_ENABLED: "true" });
+  const installed = serverModules();
+  installModules([marketServer]);
+  const bars = Array.from({ length: 60 }, (_, i) => ({ symbol: "XAUUSD", bar: "1d", ts: beijingMidnight(addDays("2026-09-01", i)), open: 100, high: 101, low: 99, close: 100, volume: 1, source_name: "test" }));
+  try {
+    // A flat tape at 100, so no live-price rule fires; one 12bp jump in the real yield, which stands all day.
+    await sql`
+      INSERT INTO market_quotes (symbol, price, open, high, low, previous_close, change_percent, quote_at, source_name, delayed, fetched_at)
+      VALUES ('XAUUSD', 100, 100, 101, 99, 100, 0, now(), 'test', false, now())
+      ON CONFLICT (symbol) DO UPDATE SET price = EXCLUDED.price, open = EXCLUDED.open, high = EXCLUDED.high, low = EXCLUDED.low,
+        previous_close = EXCLUDED.previous_close, change_percent = EXCLUDED.change_percent, quote_at = EXCLUDED.quote_at,
+        source_name = EXCLUDED.source_name, delayed = EXCLUDED.delayed, fetched_at = EXCLUDED.fetched_at`;
+    await sql`INSERT INTO market_candles ${sql(bars)} ON CONFLICT (symbol, bar, ts) DO NOTHING`;
+    await sql`
+      INSERT INTO market_macro (series, day, value, source_name) VALUES ('real_yield_10y', '2026-12-03', 2.0, 'test'), ('real_yield_10y', '2026-12-04', 2.12, 'test')
+      ON CONFLICT (series, day) DO UPDATE SET value = EXCLUDED.value`;
+    const at = new Date("2026-12-04T10:00:00+08:00");
+    await evaluate(at);
+    // The tape moves a little, as it does between two cycles: the prompt is no longer the same, so a
+    // second ask would be a second call and not the cached answer to the first.
+    await sql`UPDATE market_quotes SET price = 100.1 WHERE symbol = 'XAUUSD'`;
+    await evaluate(new Date(at.getTime() + 5 * 60_000));
+    const rows = await sql<{ comment: string | null }[]>`SELECT comment FROM market_advisories WHERE rule = 'real_yield_jump' ORDER BY id`;
+    assert.equal(rows.length, 1, "the second cycle finds it stored");
+    assert.match(String(rows[0]!.comment), /2\.12%/);
+    assert.equal(asked, 1, "the model is asked once, when the advisory is new");
+  } finally {
+    await sql`DELETE FROM market_macro WHERE series = 'real_yield_10y' AND source_name = 'test'`;
+    await sql`DELETE FROM market_candles WHERE symbol = 'XAUUSD' AND source_name = 'test'`;
+    await sql`DELETE FROM market_stance WHERE symbol = 'XAUUSD'`;
+    await provider.close();
+    for (const [key, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    installModules(installed);
+  }
+});
+
+test("the score background names a big move and stays silent on a quiet tape", async () => {
+  // A flat tape at 3733, so the day's own move is what the background reads.
+  const bars = Array.from({ length: 40 }, (_, i) => ({ symbol: "XAUUSD", bar: "1d", ts: beijingMidnight(addDays("2026-10-01", i)), open: 3733, high: 3734, low: 3732, close: 3733, volume: 1, source_name: "test" }));
+  await sql`INSERT INTO market_candles ${sql(bars)} ON CONFLICT (symbol, bar, ts) DO NOTHING`;
+  const upsert = (price: number, previousClose: number, percent: number) => sql`
+    INSERT INTO market_quotes (symbol, price, open, high, low, previous_close, change_percent, quote_at, source_name, delayed, fetched_at)
+    VALUES ('XAUUSD', ${price}, ${price}, ${price}, ${price}, ${previousClose}, ${percent}, now(), 'test', false, now())
+    ON CONFLICT (symbol) DO UPDATE SET price = EXCLUDED.price, previous_close = EXCLUDED.previous_close, change_percent = EXCLUDED.change_percent,
+      quote_at = EXCLUDED.quote_at, source_name = EXCLUDED.source_name, fetched_at = EXCLUDED.fetched_at`;
+  const at = new Date("2026-12-04T13:00:00+08:00");
+  try {
+    await upsert(3655, 3733, -2.09);
+    const background = await goldMarketBackground(at);
+    assert.match(background!, /较昨收 -2\.09%/);
+    assert.match(background!, /最大的一成/, "a two-percent day is named as one of the biggest tenth");
+    // The quiet tape gives no background: the score input stays exactly as it was.
+    await upsert(3734, 3733, 0.03);
+    assert.equal(await goldMarketBackground(at), null);
+    // No quotes at all: null, not a crash.
+    await sql`DELETE FROM market_quotes WHERE symbol = 'XAUUSD'`;
+    assert.equal(await goldMarketBackground(at), null);
+  } finally {
+    await sql`DELETE FROM market_candles WHERE symbol = 'XAUUSD' AND source_name = 'test'`;
+    await sql`DELETE FROM market_quotes WHERE symbol = 'XAUUSD'`;
+  }
 });
 
 test("intraday candles come back with their full OHLCV, oldest first", async () => {

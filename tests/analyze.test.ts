@@ -11,6 +11,7 @@ import { after, before, test } from "node:test";
 import { closeDb, sql } from "@aihot/backend/db";
 import { upsertMaterial } from "@aihot/backend/content/materials";
 import { analyzeArticle, buildMaterial, loadAnalyzeInput, normalizeAnalysis, normalizeStructure, runAnalysis, selectionThreshold, StructureSchema, type AnalyzeInputArticle, UNDERSTAND_FLOOR } from "@aihot/backend/editorial/analyze";
+import { installModules, serverModules } from "@aihot/backend/modules";
 import { createSource, updateSource } from "@aihot/backend/admin/sources";
 import { processArticle, queueProcessing } from "@aihot/backend/jobs/content";
 import { isPoolEligible } from "@aihot/backend/publication/rules";
@@ -27,19 +28,20 @@ const CLASSED_SOURCE = `test-analyze-classed-${T}`;
 
 interface Req { step: AnalysisStep; marker: string; user: string }
 const requests: Req[] = [];
-const MARKERS = ["CLEAR", "RESCUE", "LOW", "OFFTOPIC", "BARE", "VAGUE", "THIN", "SENSITIVE", "推文", "WORDY", "REFUSAL", "RENUMBER", "UNMENDED", "ECOSYS", "BAD_STRUCT"];
+const MARKERS = ["CLEAR", "RESCUE", "LOW", "OFFTOPIC", "BARE", "VAGUE", "THIN", "SENSITIVE", "推文", "WORDY", "REFUSAL", "RENUMBER", "UNMENDED", "ECOSYS", "BAD_STRUCT", "CTX", "BG2"];
 // The scores sit a few points around the pack's T1 threshold and understand floor, so each case means
 // the same after a site recalibrates them: selected when the two add up to 2 × T1, written like a
 // selected item when they add up to more than 2 × FLOOR, translated otherwise.
 const T1 = selectionThreshold({ tier: "T1" })!;
 const T2 = selectionThreshold({ tier: "T2" })!;
 const FLOOR = UNDERSTAND_FLOOR;
-// A pack class whose floor lies between the official and the media threshold: it raises the first, not the second.
-const [CLASS, CLASS_FLOOR] = Object.entries(SELECTION.classes).map(([key, c]) => [key, c.threshold] as const).find(([, t]) => t > T1 && t < T2) ?? [undefined, NaN];
+// A pack class whose floor lies at or above the official threshold and at most the media one:
+// it raises the first, never lowers the second.
+const [CLASS, CLASS_FLOOR] = Object.entries(SELECTION.classes).map(([key, c]) => [key, c.threshold] as const).find(([, t]) => t > T1 && t <= T2) ?? [undefined, NaN];
 const scoreAnswers: Record<string, number[]> = {
   CLEAR: [T1 + 3, T1 - 1], RESCUE: [FLOOR + 1, FLOOR], LOW: [FLOOR, FLOOR - 1], THIN: [T1, T1], SENSITIVE: [T1, T1], 推文: [FLOOR, FLOOR],
   BARE: [FLOOR - 2, FLOOR - 4], VAGUE: [T1, T1 + 2], WORDY: [T1, T1], REFUSAL: [T1, T1], RENUMBER: [T1, T1], UNMENDED: [T1, T1],
-  ECOSYS: [CLASS_FLOOR, CLASS_FLOOR - 1],
+  ECOSYS: [CLASS_FLOOR, CLASS_FLOOR - 1], CTX: [T1 + 3, T1 - 1], BG2: [T1 + 3, T1 - 1],
 };
 
 const WORDY = ["WORDY", "REFUSAL", "RENUMBER", "UNMENDED"];
@@ -295,6 +297,27 @@ test("after the admin gives a source a class, analysing again holds the paid sco
   assert.deepEqual([again!.output!.selected, again!.output!.score, (await row(id)).output.threshold], [false, CLASS_FLOOR - 1, CLASS_FLOOR]);
   const created = await createSource({ id: `test-classed-new-${T}`, name: "Created with a class", kind: "rss", config: { feedUrl: `https://example.com/feed-${T}.xml` }, tier: "T1", selection_class: CLASS }, "test");
   assert.equal(created.created && created.source.selection_class, CLASS, "a new source can start with a class");
+});
+
+test("the score input carries the installed module's market background", async () => {
+  const installed = serverModules();
+  installModules([...installed, { name: "score-ctx-test", scoreContext: async () => `伦敦金现较昨收 -2.10%，盘中跌破整数关口 3700.00。（${T}）` }]);
+  try {
+    const id = await article("CTX");
+    const res = await analyzeArticle(id);
+    assert.equal(res!.output!.score, T1 + 1, "the background changes the input, not the bookkeeping");
+    const score = requests.find((q) => q.marker === "CTX" && q.step === "score")!;
+    assert.match(score.user, /【完整正文】\nCTX: /, "the article body is still there");
+    assert.match(score.user, /【行情背景】\n伦敦金现较昨收 -2\.10%，盘中跌破整数关口 3700\.00。/, "the trusted background rides with the score input");
+    // The background is module garnish: a module failing it must not fail the score.
+    installModules([...installed, { name: "score-ctx-broken", scoreContext: async () => { throw new Error("background exploded"); } }]);
+    const id2 = await article("BG2");
+    const again = await analyzeArticle(id2);
+    assert.equal(again!.output!.score, T1 + 1, "the score went out without a background");
+    assert.ok(!requests.find((q) => q.marker === "BG2" && q.step === "score")!.user.includes("【行情背景】"), "the broken module contributed nothing");
+  } finally {
+    installModules(installed);
+  }
 });
 
 test("analysing the same revision again reuses every paid answer", async () => {

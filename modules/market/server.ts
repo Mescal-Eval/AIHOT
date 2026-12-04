@@ -15,6 +15,7 @@ import { refreshMacro } from "./backend/macro.ts";
 import { runImpact } from "./backend/impact.ts";
 import { PAID_SERVICE } from "./backend/providers/paid.ts";
 import { pollEquities, pollQuotes, quotesAgeMs } from "./backend/quotes.ts";
+import { goldMarketBackground } from "./backend/score-context.ts";
 import { runSentiment } from "./backend/sentiment.ts";
 import { sentimentMarks } from "./backend/read.ts";
 
@@ -55,6 +56,8 @@ export const marketServer = defineServerModule({
   ],
   // Feed cards: whether the classifier reads a selected report as lifting or weighing on gold.
   cardMarks: (articleIds) => sentimentMarks(articleIds),
+  // The score step's trusted market background: a big move's one-line flash is judged on its move.
+  scoreContext: () => goldMarketBackground(),
   retention: async () => {
     const oneMinute = await sql`DELETE FROM market_candles WHERE bar = '1m' AND ts < now() - interval '7 days' RETURNING 1`;
     const fiveMinute = await sql`DELETE FROM market_candles WHERE bar = '5m' AND ts < now() - interval '90 days' RETURNING 1`;

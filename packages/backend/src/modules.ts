@@ -242,6 +242,12 @@ export interface ServerModule {
    * article, for the ids it has one. Publication reads them with each page of cards.
    */
   cardMarks?: (articleIds: readonly string[]) => Promise<Record<string, unknown>>;
+  /**
+   * A trusted market-data background line for the score step (editorial/analyze.ts): what the tape
+   * did around the article, so a one-line flash ("跌破 3700") is judged on its real move. The first
+   * installed module with one wins; null keeps the score input as it is.
+   */
+  scoreContext?: (article: { id: string; title: string; publishedAt: Date | null }) => Promise<string | null>;
   /** Its pages that names in the site's own text link to, such as a model's page by the model's name (publication/mentions.ts). */
   mentions?: () => Promise<MentionTarget[]>;
   /** Job queues of its own (jobs/queue.ts). */
@@ -413,4 +419,15 @@ export async function cardMarksFor(articleIds: readonly string[]): Promise<Recor
     }
   }
   return out;
+}
+
+/** The score step's trusted background (editorial/analyze.ts): the first installed module that has one. */
+export async function scoreContextFor(article: { id: string; title: string; publishedAt: Date | null }): Promise<string | null> {
+  for (const m of installed) {
+    if (!m.scoreContext) continue;
+    // A background is garnish on the score input: a module failing it must not fail the score.
+    const line = await m.scoreContext(article).catch(() => null);
+    if (line) return line;
+  }
+  return null;
 }

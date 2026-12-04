@@ -17,7 +17,7 @@ import { CATEGORIES } from "@aihot/industry/taxonomy";
 import { SELECTION } from "@aihot/industry/selection";
 import { ITEM_COPY } from "@aihot/site";
 import { sql } from "../db.ts";
-import { editorialPolicy } from "../modules.ts";
+import { editorialPolicy, scoreContextFor } from "../modules.ts";
 import { chatJson, MODELS, type ContentPart } from "../providers/llm.ts";
 import { completeReceipt, failedReceiptId, failureKind, providerContentRefused } from "../providers/receipts.ts";
 import { collapseWhitespace } from "../lib/text.ts";
@@ -89,9 +89,10 @@ export function scoreInputTime(at: Date): string {
 
 /**
  * The score input: no source facts (the prompt forbids guessing them), the publication time, the
- * original title (items are scored before any Chinese copy exists) and the whole body.
+ * original title (items are scored before any Chinese copy exists) and the whole body. `background`
+ * is a module's trusted market-data line (scoreContextFor); it is system data, unlike the article.
  */
-export function buildScoreInput(a: AnalyzeInputArticle): string {
+export function buildScoreInput(a: AnalyzeInputArticle, background?: string | null): string {
   let body: string;
   if (a.xPost) {
     const quoted = a.xPost.quoted?.text ? `\n\n[引用 ${a.xPost.quoted.handle ? `@${a.xPost.quoted.handle}` : "原推文"}]：${a.xPost.quoted.text}` : "";
@@ -101,12 +102,14 @@ export function buildScoreInput(a: AnalyzeInputArticle): string {
   }
   if (!body) body = a.title;
   const at = a.publishedAt;
-  return [
+  const parts = [
     "请按系统规则评估以下单篇材料所代表的事件。只输出 attentionScore。",
     `【发布时间（北京时间）】\n${at ? a.publicationTime === undefined || a.publicationTime?.includes("T") ? scoreInputTime(at) : describePublicationTime(at, a.publicationTime) : "未知（收录时间不代表发布时间）"}`,
     `【标题】\n${a.title.trim()}`,
     `【完整正文】\n${body.length > MAX_BODY_CHARS ? body.slice(0, MAX_BODY_CHARS) : body}`,
-  ].join("\n\n");
+  ];
+  if (background) parts.push(`【行情背景】\n${background}`);
+  return parts.join("\n\n");
 }
 
 // Step outputs
@@ -277,7 +280,8 @@ async function runScores(
 ): Promise<NonNullable<AnalysisRun["scores"]>> {
   const model = opts.scoreModel ?? (await modelFor("score"));
   const call = scoreCall(model);
-  const input = buildScoreInput(a);
+  const background = await scoreContextFor({ id: a.id, title: a.title, publishedAt: a.publishedAt });
+  const input = buildScoreInput(a, background);
   const values: number[] = [];
   const receiptIds: number[] = [];
   let reused = true;

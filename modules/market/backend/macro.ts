@@ -27,18 +27,22 @@ const COT_URL = `https://publicreporting.cftc.gov/resource/6dca-aqww.json?${new 
   $where: "market_and_exchange_names='GOLD - COMMODITY EXCHANGE INC.'",
 })}`;
 
+/** Rows of a FRED graph CSV (observation_date,<id>). A holiday publishes an empty value, not a zero. */
+export function parseFredCsv(text: string): Array<{ day: string; value: number }> {
+  const out: Array<{ day: string; value: number }> = [];
+  for (const line of text.trim().split("\n").slice(1)) {
+    const [day, raw] = line.split(",");
+    const value = raw?.trim() ? Number(raw) : NaN;
+    if (day && Number.isFinite(value)) out.push({ day: day.trim(), value });
+  }
+  return out;
+}
+
 async function fetchFred(fredId: string, days: number): Promise<Array<{ day: string; value: number }>> {
   const res = requireOk(await guardedFetch(FRED_CSV(fredId, days), {
     timeoutMs: 30_000, route: "egress", maxBytes: 256 * 1024,
   }), "fred csv");
-  const out: Array<{ day: string; value: number }> = [];
-  // CSV: observation_date,<id> — missing days publish an empty value.
-  for (const line of res.text().trim().split("\n").slice(1)) {
-    const [day, raw] = line.split(",");
-    const value = Number(raw);
-    if (day && Number.isFinite(value)) out.push({ day: day!.trim(), value });
-  }
-  return out;
+  return parseFredCsv(res.text());
 }
 
 interface CotRow { market_and_exchange_names?: string; report_date_as_yyyy_mm_dd?: string; noncomm_positions_long_all?: string; noncomm_positions_short_all?: string }

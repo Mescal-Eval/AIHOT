@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { keyLevels, clusterLevels } from "../backend/levels.ts";
 import { bigMoveThreshold, reArmedSince, reviewBreakouts, runMacroRules, runRules } from "../backend/rules.ts";
-import { goldSilverRatio, interpretCot, upcomingEvents } from "../backend/macro.ts";
+import { goldSilverRatio, interpretCot, parseFredCsv, upcomingEvents } from "../backend/macro.ts";
 import { addDays, beijingDate } from "@aihot/contracts/time";
 import { buildStance, sentimentScore, technicalScore } from "../backend/stance.ts";
 import type { DailyCandle } from "../backend/candles.ts";
@@ -174,6 +174,15 @@ test("macro rules name their data point", () => {
   assert.equal(rates[0]!.key, "real_yield_jump:down:2026-12-02");
   const premium = runMacroRules({ ...input, realYield: [], premiumPercent: 2.1 });
   assert.equal(premium[0]!.key, "shfe_premium:up:2026-12-03");
+});
+
+test("a FRED holiday publishes an empty value: no observation, and never a zero rate", () => {
+  // The shape fredgraph.csv returns (captured 2026-12-04): Thanksgiving has a date and nothing after the comma.
+  const rows = parseFredCsv("observation_date,DFII10\n2026-11-25,2.73\n2026-11-26,\n2026-11-27,2.79\n");
+  assert.deepEqual(rows, [{ day: "2026-11-25", value: 2.73 }, { day: "2026-11-27", value: 2.79 }]);
+  // With the holiday kept as a zero the rule would read a 273bp fall and a 279bp rise across it.
+  const rates = runMacroRules({ cot: [], premiumPercent: null, price: 3660, today: "2026-11-27", realYield: rows });
+  assert.equal(rates.length, 0);
 });
 
 test("data calendar: this month's releases are listed, on weekdays, from the Beijing date", () => {

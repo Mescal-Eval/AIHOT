@@ -81,14 +81,20 @@ function atRest(a: Advisory, tape: Tape): ((close: number) => boolean) | null {
   }
 }
 
-async function saveAdvisory(symbol: string, a: Advisory, comment: string | null, commentSource: "model" | "template" | null, dedupe: string, now: Date): Promise<number | null> {
-  const payload = { ...(a.variant ? { variant: a.variant } : {}), ...(commentSource ? { commentSource } : {}) };
+/** Claims the advisory: the first write under its dedupe key wins; null when it is already stored. */
+async function saveAdvisory(symbol: string, a: Advisory, dedupe: string, now: Date): Promise<number | null> {
+  const payload = a.variant ? { variant: a.variant } : {};
   const [row] = await sql<{ id: number }[]>`
     INSERT INTO market_advisories (symbol, rule, direction, strength, price, level, title, body, comment, payload, dedupe_key, occurred_at)
-    VALUES (${symbol}, ${a.rule}, ${a.direction}, ${a.strength}, ${a.price}, ${a.level}, ${a.title}, ${a.body}, ${comment},
+    VALUES (${symbol}, ${a.rule}, ${a.direction}, ${a.strength}, ${a.price}, ${a.level}, ${a.title}, ${a.body}, null,
             ${sql.json(payload)}, ${dedupe}, ${now})
     ON CONFLICT (dedupe_key) DO NOTHING RETURNING id`;
   return row?.id ?? null;
+}
+
+/** Stores the comment written for a claimed advisory, and where it came from. */
+async function storeComment(id: number, text: string, source: "model" | "template"): Promise<void> {
+  await sql`UPDATE market_advisories SET comment = ${text}, payload = payload || ${sql.json({ commentSource: source })} WHERE id = ${id}`;
 }
 
 function pushCard(a: Advisory, symbolName: string, comment: string, strength: number) {
@@ -166,10 +172,13 @@ export async function evaluate(now = new Date()): Promise<EvaluateResult> {
         }
         dedupe = `${symbol}:${a.rule}:${a.direction}:${a.level !== null ? a.level.toFixed(0) : "x"}:${now.toISOString().slice(0, 13)}`;
       }
+      // The row is claimed before anything is written for it: a rule read off stored data holds all
+      // day, and its comment is written once, when the advisory is new — not on every cycle.
+      const id = await saveAdvisory(symbol, a, dedupe, now);
+      if (id === null) continue;
       // One event on both metals is one piece of news: whichever reported it first is commented and pushed.
       const twin = await twinFired(symbol === "XAUUSD" ? "GC" : "XAUUSD", a, now);
       let comment: string | null = null;
-      let commentSource: "model" | "template" | null = null;
       if (a.strength >= 2 && !twin) {
         const written = await writeComment({
           symbol, symbolName: def.name, unit: def.unit, rule: a.rule, level: a.level,
@@ -180,10 +189,8 @@ export async function evaluate(now = new Date()): Promise<EvaluateResult> {
           recentNews: headlines,
         });
         comment = written.text;
-        commentSource = written.source;
+        await storeComment(id, comment, written.source);
       }
-      const id = await saveAdvisory(symbol, a, comment, commentSource, dedupe, now);
-      if (id === null) continue;
       let pushed = false;
       // Push discipline: only the rules on the whitelist are worth a ping (see PUSH_RULES); the
       // rest live on the page's signal list as context.

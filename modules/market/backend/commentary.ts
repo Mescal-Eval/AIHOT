@@ -1,7 +1,7 @@
-// The model's short comment on a key-point advisory (120–200 chars). Grounding is enforced, not
-// asked for: the model receives an allow-list of numbers and every number it writes must be on
-// it — otherwise the comment is dropped and the template text is used. Instructional trade words
-// are banned on both sides.
+// The model's short comment on a key-point advisory (120–200 chars, cut at a sentence past 400).
+// Grounding is enforced, not asked for: the model receives an allow-list of numbers and every
+// number it writes must be on it — otherwise the comment is dropped and the template text is used.
+// Instructional trade words are banned on both sides.
 import { sql } from "@aihot/backend/db";
 import { modelFor } from "@aihot/backend/editorial/models";
 import { chatJson } from "@aihot/backend/providers/llm";
@@ -10,7 +10,17 @@ import { z } from "zod";
 
 const BANNED = [/买入/i, /卖出/i, /目标价/i, /止损/i, /止盈/i, /加仓/i, /减仓/i, /抄底/i, /all[- ]?in/i, /满仓/i, /清仓/i];
 
-const CommentSchema = z.object({ comment: z.string().min(20).max(400) });
+/** The comment's length on the page; the schema's own ceiling only stops a runaway answer. */
+export const COMMENT_MAX = 400;
+const CommentSchema = z.object({ comment: z.string().min(20).max(4000) });
+
+/** A longer answer is kept up to its last full sentence inside the limit, not thrown away. */
+export function clipComment(text: string, limit = COMMENT_MAX): string {
+  if (text.length <= limit) return text;
+  const head = text.slice(0, limit);
+  const cut = Math.max(head.lastIndexOf("。"), head.lastIndexOf("；"), head.lastIndexOf("！"), head.lastIndexOf("？"));
+  return cut >= 20 ? head.slice(0, cut + 1) : `${head.slice(0, limit - 1)}…`;
+}
 
 export interface CommentaryInput {
   symbol: string;
@@ -46,7 +56,11 @@ export function allowedNumbers(input: CommentaryInput): Set<string> {
     set.add(v.toFixed(0));
   };
   add(input.price);
-  if (input.changePercent !== null) add(input.changePercent);
+  if (input.changePercent !== null) {
+    add(input.changePercent);
+    // A fall is written with its word, not its sign ("下跌 1.32%"): the size of the move is allowed too.
+    add(Math.abs(input.changePercent));
+  }
   if (input.level !== null && input.level !== undefined) add(input.level);
   for (const l of [...input.resistance, ...input.support]) add(l.price);
   const texts = [input.advisoryTitle, input.advisoryBody, ...(input.stance?.reasons ?? []), ...input.recentNews];
@@ -133,7 +147,7 @@ export async function writeComment(input: CommentaryInput): Promise<CommentResul
       maxTokens: 500,
       timeoutMs: 90_000,
     });
-    const text = res.data.comment.trim();
+    const text = clipComment(res.data.comment.trim());
     return commentUsable(text, allowed) ? { text, source: "model" } : { text: fallbackComment(input), source: "template" };
   } catch {
     return { text: fallbackComment(input), source: "template" };

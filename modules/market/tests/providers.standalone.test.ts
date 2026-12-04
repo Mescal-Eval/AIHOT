@@ -7,7 +7,7 @@ import { quotesFromSinaText } from "../backend/providers/sina.ts";
 import { candlesFromEastKlines, quoteFromEastData } from "../backend/providers/eastmoney.ts";
 import { CANDLE_SYMBOLS, EQUITY_SYMBOLS, ETF_SYMBOLS, symbolDef, SYMBOLS } from "../backend/symbols.ts";
 import { asiaEquitiesOpen } from "../backend/quotes.ts";
-import { allowedNumbers, commentUsable, fallbackComment, grounded } from "../backend/commentary.ts";
+import { allowedNumbers, clipComment, commentUsable, fallbackComment, grounded } from "../backend/commentary.ts";
 
 const SINA_TEXT = `var hq_str_hf_XAU="3634.71,3626.590,3634.71,3635.06,3642.99,3587.44,14:21:00,3626.59,3628.57,0,0,0,2026-12-01,伦敦金（现货黄金）";
 var hq_str_hf_GC="3661.396,,3660.500,3660.900,3669.400,3613.100,14:21:22,3665.800,3653.000,0,3,1,2026-12-01,纽约黄金,0";
@@ -99,6 +99,13 @@ test("comment guard: numbers must be on the allow-list, trade words are banned",
   assert.ok(!commentUsable("目标价 4050。", allowed));
 });
 
+test("comment guard: a fall written with its word is the same number as with its sign", () => {
+  const allowed = allowedNumbers({ ...INPUT, changePercent: -1.32 });
+  assert.ok(grounded("金价较昨收下跌 1.32%。", allowed));
+  assert.ok(grounded("金价较昨收 -1.32%。", allowed));
+  assert.ok(!grounded("金价较昨收下跌 1.23%。", allowed));
+});
+
 test("comment guard: figures the inputs themselves carry may be repeated", () => {
   // The model repeating the signal's own "0.15 倍 ATR" or a headline's month is not an invention.
   const allowed = allowedNumbers({
@@ -125,4 +132,18 @@ test("fallback comment: a broken level becomes support and is never named as ove
     advisoryTitle: "10年实际利率单日上行 10bp", advisoryBody: "实际利率收于 2.88%（+10bp）。",
   });
   assert.ok(macro.startsWith("实际利率收于 2.88%（+10bp）。"));
+});
+
+test("an over-long comment is cut at its last full sentence, not thrown away", () => {
+  const sentence = "金价站上整数关口，常见的技术含义是该位转为近端支撑。";
+  const long = sentence.repeat(20);
+  const clipped = clipComment(long);
+  assert.ok(clipped.length <= 400);
+  assert.ok(clipped.endsWith("。"));
+  assert.ok(long.startsWith(clipped), "kept text is the start of the model's text, whole sentences only");
+  // No sentence end inside the limit: cut where the limit is, and say so.
+  const runaway = clipComment("字".repeat(600));
+  assert.equal(runaway.length, 400);
+  assert.ok(runaway.endsWith("…"));
+  assert.equal(clipComment("短评。"), "短评。");
 });
