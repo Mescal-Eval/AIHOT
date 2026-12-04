@@ -13,4 +13,6 @@ export default defineWebModule({
   root: { Top: QuoteStrip },
   agent: () => import("./web/agent-part"),
   report: () => import("./web/report-block"),
+  cardMark: () => import("./web/card-mark"),
+  itemPanel: () => import("./web/item-panel"),
 });

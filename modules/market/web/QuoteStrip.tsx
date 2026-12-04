@@ -33,7 +33,14 @@ export function QuoteStrip() {
       fetch("/api/v1/market/quotes")
         .then((r) => (r.ok ? r.json() : null))
         .then((json: { quotes?: Quote[] } | null) => {
-          if (alive && json?.quotes) setQuotes(json.quotes.filter((q) => STRIP_SYMBOLS.includes(q.symbol)));
+          if (alive && json?.quotes) {
+            // The site's order, not the API's: London gold leads.
+            const at = (q: Quote) => {
+              const i = STRIP_SYMBOLS.indexOf(q.symbol);
+              return i === -1 ? STRIP_SYMBOLS.length : i;
+            };
+            setQuotes(json.quotes.filter((q) => STRIP_SYMBOLS.includes(q.symbol)).sort((a, b) => at(a) - at(b)));
+          }
           timer = window.setTimeout(read, POLL_MS);
         })
         .catch(() => { if (alive) timer = window.setTimeout(read, POLL_MS); });

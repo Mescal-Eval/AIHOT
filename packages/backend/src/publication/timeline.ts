@@ -7,7 +7,7 @@ import { cachedByKey } from "../lib/cache.ts";
 import { pickRepresentative, REPRESENTATIVE_COLUMNS, type RepresentativeRow } from "./representative.ts";
 import { decodeCursor, encodeCursor, InvalidCursorError, queryBinding } from "../lib/cursor.ts";
 import {
-  ITEM_COLUMNS, ITEM_FROM, categoryCondition, channelCondition, tagCondition, toFeedItemSummary,
+  ITEM_COLUMNS, ITEM_FROM, categoryCondition, channelCondition, tagCondition, toFeedItemSummary, withCardMarks,
   type ItemRow,
 } from "./items.ts";
 import { evidenceCondition, foldableSelectionCondition, listedCondition, ownFactEvidenceCondition, selectedCondition } from "./scope.ts";
@@ -148,11 +148,12 @@ export async function loadTimeline(q: TimelineQuery): Promise<Omit<TimelineRespo
   const rows = new Map(planned.length ? (await sql<ItemRow[]>`
     SELECT ${ITEM_COLUMNS} ${ITEM_FROM} WHERE p.article_id IN ${sql(planned.map((p) => p.id))}
       AND ${selectedCondition(now)} ${filterSql(q)}`).map((row) => [row.id, row]) : []);
-  const cards: TimelineCard[] = planned.flatMap(({ id, key, anchorAt, group }) => {
+  const built = planned.flatMap(({ id, key, anchorAt, group }) => {
     const row = rows.get(id);
-    if (!row) return [];
-    return [{ key, anchorAt, item: toFeedItemSummary(row), group }];
+    return row ? [{ key, anchorAt, group, row }] : [];
   });
+  const marked = await withCardMarks(built.map((b) => toFeedItemSummary(b.row)));
+  const cards: TimelineCard[] = built.map((b, i) => ({ key: b.key, anchorAt: b.anchorAt, item: marked[i]!, group: b.group }));
 
   // Day header counts for the days on this page, over the full grouped set.
   const days = new Set(page.map((g) => beijingDate(g.anchor_at)));

@@ -32,9 +32,13 @@ import { takePreview } from "../features/item/preview";
 import { IconArrowLeft, IconCopy, IconDownload, IconExternal, IconImage, IconList, IconMenu, IconMore, IconShare } from "../components/icons";
 import { BarButton, PhoneBar } from "../components/shell/PhoneBar";
 import { isPhone, type Screen } from "../components/shell/screens";
+import { loadParts } from "../site-modules";
 
 export const handle: Screen = { home: "featured", toolbar: true };
 export { pageHeaders as headers } from "../lib/api.server";
+
+// The modules' panels beside an article (site/modules/web.ts), loaded with the page.
+const ITEM_PANEL_PARTS = await loadParts((m) => m.itemPanel);
 
 const PosterSheet = lazy(() => import("../features/item/PosterSheet"));
 
@@ -451,6 +455,9 @@ function ItemView({ item, followups }: Loaded) {
   const outline = showOutline && <ArticleOutline outline={item.outline} />;
   const notes = (
     <>
+      {ITEM_PANEL_PARTS.map(({ name, part: Panel }) => (
+        <Panel key={name} articleId={item.id} publishedAt={item.publishedAt} />
+      ))}
       {item.reason && !summaryOnly ? (
         <RailSection title={ITEM_COPY.reasonLabel}>
           {verdict && <div className="mb-3">{verdict}</div>}

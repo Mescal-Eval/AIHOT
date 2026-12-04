@@ -7,7 +7,7 @@ import { QueryError, sendTextWithEtag, applyPublicHeaders, strictQuery } from "@
 import { marketFeed } from "../backend/feed.ts";
 import { intervalCandles, API_INTERVALS, type ApiInterval } from "../backend/candles.ts";
 import { macroSnapshot } from "../backend/macro.ts";
-import { advisoriesForDay, currentLevels, latestQuotes, latestStance, recentAdvisories, recentDrivers, signalPerformance, storedDaySnapshot, storedDayStance } from "../backend/read.ts";
+import { articleImpact, currentLevels, dayReport, latestQuotes, latestStance, recentAdvisories, recentDrivers, signalPerformance } from "../backend/read.ts";
 import { SYMBOLS, symbolDef } from "../backend/symbols.ts";
 
 const CC = {
@@ -80,6 +80,16 @@ export function registerMarketRoutes(app: FastifyInstance): void {
     return sendV1(req, reply, performance, { etagPrefix: `market-perf-${days}`, cacheControl: CC.advisories, etagOf: { performance } });
   }));
 
+  // What gold did after one selected report (the article page's panel); `impact` is null for an
+  // article the module has not classified, so the panel stays away.
+  app.get("/api/v1/market/impact", publicHandler(async (req, reply) => {
+    const q = strictQuery(req, ["article"]);
+    const article = String(q.article ?? "");
+    if (!/^[A-Za-z0-9]{8,64}$/.test(article)) throw new QueryError("article must be an article id.");
+    const impact = await articleImpact(article);
+    return sendV1(req, reply, { article, impact }, { etagPrefix: `market-impact-${article}`, cacheControl: CC.advisories, etagOf: { impact } });
+  }));
+
   app.get("/api/v1/market/macro", publicHandler(async (req, reply) => {
     strictQuery(req, []);
     const macro = await macroSnapshot();
@@ -93,14 +103,13 @@ export function registerMarketRoutes(app: FastifyInstance): void {
     return sendV1(req, reply, { symbol, stance }, { etagPrefix: `market-stance-${symbol}`, cacheControl: CC.stance, etagOf: { symbol, stance } });
   }));
 
+  // The daily report's market block: the day before's bars, signals and news read, the day's levels
+  // and stance, and the macro events still ahead when the paper was set.
   app.get("/api/v1/market/daily/:date", publicHandler(async (req, reply) => {
     const date = String((req.params as Record<string, string>).date ?? "");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new QueryError("date must be YYYY-MM-DD.");
-    const [snapshot, stance, advisories] = await Promise.all([
-      storedDaySnapshot("XAUUSD", date), storedDayStance("XAUUSD", date), advisoriesForDay("XAUUSD", date),
-    ]);
-    return sendV1(req, reply, { date, snapshot, stance, advisories },
-      { etagPrefix: `market-daily-${date}`, cacheControl: CC.daily, etagOf: { date, snapshot, stance, advisories } });
+    const report = await dayReport(date);
+    return sendV1(req, reply, report, { etagPrefix: `market-daily-${date}`, cacheControl: CC.daily, etagOf: { report } });
   }));
 
   app.get("/feed/market.xml", publicHandler(async (req, reply) => {

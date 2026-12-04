@@ -155,7 +155,17 @@ export interface WebModule {
   agentWays?: string[];
   /** The daily report's block after its masthead (features/report/ReportPaper.tsx), drawn on the daily only. */
   report?: Part<ReportPart>;
+  /** Its mark in a feed card's header (features/feed/FeedItem.tsx): what its `cardMarks` answered for that article. */
+  cardMark?: Part<CardMarkPart>;
+  /** Its panel at the top of an article's notes rail (routes/item.tsx); it reads what it shows from the article's id. */
+  itemPanel?: Part<ItemPanelPart>;
 }
+
+/** A module's mark on a feed card: the value its `cardMarks` answered for that article. */
+export type CardMarkPart = ComponentType<{ mark: unknown }>;
+
+/** A module's panel beside one article (routes/item.tsx): it fetches what it shows itself. */
+export type ItemPanelPart = ComponentType<{ articleId: string; publishedAt: string | null }>;
 
 /** A module's block on the daily report page (features/report/ReportPaper.tsx), loaded with the page. */
 export interface ReportPart {

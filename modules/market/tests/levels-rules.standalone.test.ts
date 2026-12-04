@@ -3,8 +3,10 @@
 // fire only inside their margins. Levels come in hand-built so the rule margins are exact.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { keyLevels } from "../backend/levels.ts";
-import { runRules } from "../backend/rules.ts";
+import { keyLevels, clusterLevels } from "../backend/levels.ts";
+import { bigMoveThreshold, reArmedSince, reviewBreakouts, runMacroRules, runRules } from "../backend/rules.ts";
+import { goldSilverRatio, interpretCot, upcomingEvents } from "../backend/macro.ts";
+import { addDays, beijingDate } from "@aihot/contracts/time";
 import { buildStance, sentimentScore, technicalScore } from "../backend/stance.ts";
 import type { DailyCandle } from "../backend/candles.ts";
 import type { LevelSet } from "../backend/levels.ts";
@@ -44,6 +46,17 @@ test("levels: reference is the last close, sides are split around it, capped at 
   assert.ok(levels.pivot !== null);
   // Too little history → no levels.
   assert.equal(keyLevels("XAUUSD", "2026-02-10", list.slice(0, 10), 50), null);
+});
+
+test("levels: a mean the price sits on is dropped alone; the line just past it is still a level", () => {
+  // ATR ≈ 1.96 (tolerance ≈ 0.78, margin ≈ 0.39): the 5- and 10-day means sit at 100.1, inside the
+  // margin around the 100.3 close; R1 at 100.83 is outside it but within tolerance of those means.
+  const list = bars(40, (i) => (i < 36 ? { close: 100, high: 101, low: 99 } : i < 38 ? { close: 100.1, high: 101, low: 99 } : i === 38 ? { close: 100.1, high: 100.9, low: 99.5 } : { close: 100.3, high: 101, low: 99 }));
+  const levels = keyLevels("XAUUSD", "2026-02-10", list, 50)!;
+  for (const l of [...levels.resistance, ...levels.support]) assert.ok(Math.abs(l.price - 100.3) > 0.39, `level inside the margin: ${l.price}`);
+  const nearest = levels.resistance.at(-1)!;
+  assert.equal(nearest.kind, "阻力R1");
+  assert.ok(Math.abs(nearest.price - 100.8333) < 0.01, `nearest resistance ${nearest.price}`);
 });
 
 test("breakout fires past the nearest resistance with an ATR margin", () => {
@@ -129,4 +142,136 @@ test("stance: rising tape leans positive, falling negative, sentiment needs cove
   // Two classified articles cannot outvote the tape (weights need five).
   const against = buildStance("XAUUSD", "2026-01-30", downBars, downLevels, bullish, now)!;
   assert.notEqual(against.stance, "bullish");
+});
+
+test("rules read off stored data fire once per data point; live-price rules carry no key", () => {
+  const live = runRules({ symbol: "XAUUSD", symbolName: "伦敦金现", quote: quote(106.5), bars: FLAT, levels: LEVELS, roundStep: null });
+  assert.equal(live.find((a) => a.rule === "breakout")!.key, null);
+  assert.ok(live.find((a) => a.rule === "breakout")!.title.startsWith("伦敦金现突破"), "titles read the display name");
+  assert.ok(runRules({ symbol: "XAUUSD", quote: quote(101.5), bars: FLAT, levels: LEVELS, roundStep: null })
+    .filter((a) => a.rule === "big_move").every((a) => a.key === null && (a.variant === "day_change" || a.variant === "from_open")));
+  // Proximity to one level is news once a day: the key names the level and the Beijing day.
+  const near = (at: string) => runRules({ symbol: "XAUUSD", quote: { ...quote(104.5), quoteAt: new Date(at) }, bars: FLAT, levels: LEVELS, roundStep: null })
+    .find((a) => a.rule === "near_level")!;
+  assert.equal(near("2026-12-03T02:00:00Z").key, "near_level:neutral:105.00:2026-12-03");
+  assert.equal(near("2026-12-03T17:00:00Z").key, "near_level:neutral:105.00:2026-12-04");
+});
+
+test("a live-price rule fires again only after the tape went back to rest", () => {
+  const at = (hour: number) => new Date(Date.UTC(2026, 11, 3, hour));
+  const firedAt = at(2);
+  const above = [{ ts: at(3), close: 106 }, { ts: at(4), close: 107 }];
+  const backInside = [...above, { ts: at(5), close: 104 }];
+  const rest = (c: number) => c < 105;
+  assert.ok(!reArmedSince(firedAt, above, rest), "still beyond the level: no second call");
+  assert.ok(reArmedSince(firedAt, backInside, rest));
+  assert.ok(reArmedSince(null, above, rest), "never fired: may fire");
+});
+
+test("macro rules name their data point", () => {
+  const input = { cot: [], premiumPercent: null, price: 3660, today: "2026-12-03", realYield: [{ day: "2026-12-01", value: 2.78 }, { day: "2026-12-02", value: 2.88 }] };
+  const rates = runMacroRules(input);
+  assert.equal(rates[0]!.key, "real_yield_jump:down:2026-12-02");
+  const premium = runMacroRules({ ...input, realYield: [], premiumPercent: 2.1 });
+  assert.equal(premium[0]!.key, "shfe_premium:up:2026-12-03");
+});
+
+test("data calendar: this month's releases are listed, on weekdays, from the Beijing date", () => {
+  const events = upcomingEvents(new Date("2026-12-03T02:00:00Z"));
+  assert.ok(events.some((e) => e.day === "2026-12-04" && e.label === "非农就业"), "first Friday's payrolls");
+  assert.ok(events.some((e) => e.day === "2026-12-09" && e.label === "FOMC 利率决议" && e.exact));
+  assert.equal(events.find((e) => e.label === "CPI 通胀数据")!.day, "2026-12-09");
+  assert.deepEqual(events.map((e) => e.day), [...events].map((e) => e.day).sort(), "nearest first");
+  for (const e of events) {
+    assert.ok(e.day >= beijingDate(new Date("2026-12-03T02:00:00Z")));
+    assert.ok(!["0", "6"].includes(String(new Date(`${e.day}T00:00:00Z`).getUTCDay())), `${e.label} on a weekend: ${e.day}`);
+  }
+  // The Fed's list does not stop at the end of the year.
+  const nextYear = upcomingEvents(new Date("2026-12-10T00:00:00Z"));
+  assert.ok(nextYear.some((e) => e.day === "2027-01-27" && e.label === "FOMC 利率决议"));
+});
+
+test("data calendar: a US release is listed at its Beijing moment", () => {
+  // Winter: US Eastern Time is UTC−5, Beijing is 13 hours ahead.
+  const winter = upcomingEvents(new Date("2026-12-03T02:00:00Z"));
+  assert.deepEqual(winter.find((e) => e.label === "FOMC 利率决议")!.beijing, { day: "2026-12-10", time: "03:00" });
+  assert.deepEqual(winter.find((e) => e.label === "非农就业")!.beijing, { day: "2026-12-04", time: "21:30" });
+  // Over US daylight time the gap is 12 hours.
+  const summer = upcomingEvents(new Date("2026-06-01T00:00:00Z"));
+  assert.deepEqual(summer.find((e) => e.label === "FOMC 利率决议")!.beijing, { day: "2026-06-18", time: "02:00" });
+  assert.deepEqual(summer.find((e) => e.label === "非农就业")!.beijing, { day: "2026-06-05", time: "20:30" });
+  // In the order they happen, and listed until they have happened on the Beijing clock.
+  const moments = winter.map((e) => `${e.beijing.day} ${e.beijing.time}`);
+  assert.deepEqual(moments, [...moments].sort());
+  const evening = upcomingEvents(new Date("2026-12-04T14:00:00Z"));
+  assert.ok(!evening.some((e) => e.day === "2026-12-04"), "非农 at 21:30 is past by 22:00");
+});
+
+test("gold/silver ratio: its own day's move, and where it sits in the last year", () => {
+  // A year of daily closes at a flat 80, then gold running away from silver today.
+  const history = Array.from({ length: 120 }, (_, i) => ({ gold: 3600 + i, silver: (3600 + i) / 80 }));
+  const value = 3723.3 / 45.39;
+  const today = goldSilverRatio(3723.3, 45.39, 3733.27, 45.9, history)!;
+  assert.ok(Math.abs(today.value - value) < 1e-9);
+  assert.ok(Math.abs(today.changePercent! - ((value / (3733.27 / 45.9)) - 1) * 100) < 1e-9);
+  assert.equal(today.percentile, 100);
+  assert.match(today.note, /偏强/);
+  const low = goldSilverRatio(3600, 50, null, null, history)!;
+  assert.equal(low.percentile, 0);
+  assert.match(low.note, /偏弱/);
+  // Too little history for a percentile to mean anything: the value is still given, with no note.
+  const thin = goldSilverRatio(3723.3, 45.39, null, null, history.slice(0, 30))!;
+  assert.equal(thin.percentile, null);
+  assert.equal(thin.changePercent, null);
+  assert.equal(thin.note, "");
+  assert.equal(goldSilverRatio(3723.3, 0, null, null, history), null);
+});
+
+test("COT percentile reads against the last year of reports, as the note says", () => {
+  // Two years of weekly reports: an old wide range, a tight high range over the last year.
+  const points = Array.from({ length: 104 }, (_, i) => ({ day: addDays("2026-11-24", (i - 103) * 7), value: i < 52 ? 20000 + i * 7000 : 170000 + (i % 4) * 1000 }));
+  points[103] = { day: "2026-11-24", value: 150000 };
+  points[102] = { day: "2026-11-17", value: 152000 };
+  const view = interpretCot(points);
+  assert.equal(view.latest, 150000);
+  assert.equal(view.delta, -2000);
+  assert.match(view.note, /分位的低位/, `${view.note} reads the old range too`);
+});
+
+test("a big day is judged against the tape's own recent moves, and never called under 1%", () => {
+  assert.equal(bigMoveThreshold([100, 100, 100]), 1);
+  // Thirty days between 100 and 103: nine moves in ten are 3% or less, so 2% is no longer a big day.
+  const tape = bars(31, (i) => ({ close: i % 2 ? 103 : 100, high: (i % 2 ? 103 : 100) + 1, low: (i % 2 ? 103 : 100) - 1 }));
+  assert.ok(Math.abs(bigMoveThreshold(tape.map((b) => b.close)) - 3) < 1e-9);
+  const dayMoves = (price: number) => runRules({ symbol: "XAUUSD", quote: quote(price, 100), bars: tape, levels: LEVELS, roundStep: null })
+    .filter((a) => a.rule === "big_move" && a.variant === "day_change");
+  assert.equal(dayMoves(102).length, 0);
+  assert.equal(dayMoves(103.1).length, 1);
+});
+
+test("a cluster is named by its line; the round number beside it is noted, not reported", () => {
+  const [only] = clusterLevels([
+    { price: 3750, kind: "整数关口", weight: 4 }, { price: 3780.47, kind: "20日均线", weight: 2 }, { price: 3800, kind: "整数关口", weight: 0 },
+  ], 41);
+  assert.equal(only!.kind, "20日均线");
+  assert.equal(only!.price, 3780.47);
+  assert.equal(only!.near, 3750);
+  assert.equal(only!.weight, 6);
+  // A round number on its own keeps naming itself.
+  const [lonely] = clusterLevels([{ price: 3650, kind: "整数关口", weight: 3 }], 41);
+  assert.equal(lonely!.kind, "整数关口");
+  assert.equal(lonely!.near, undefined);
+});
+
+test("the review walks the breakout rules over daily closes: a flat tape gives no signal, a runaway tape stands every day", () => {
+  const quiet = reviewBreakouts(bars(80, () => ({ close: 100, high: 101, low: 99 })), null);
+  assert.equal(quiet.days, 17);
+  assert.ok(quiet.stats.every((s) => s.signals === 0 && s.rate === null));
+  const runaway = reviewBreakouts(bars(80, (i) => ({ close: 100 + i * 3, high: 102 + i * 3, low: 98 + i * 3 })), null);
+  const up = runaway.stats.find((s) => s.rule === "breakout")!;
+  assert.equal(up.signals, 17);
+  assert.equal(up.failed, 0);
+  assert.equal(up.rate, 1);
+  assert.equal(up.base, 1);
+  assert.equal(runaway.from, beijingDate(day(60).toISOString()));
 });

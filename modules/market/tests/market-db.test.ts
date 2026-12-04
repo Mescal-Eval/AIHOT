@@ -1,14 +1,15 @@
 // The module's database behaviour: quote upserts never go backwards in time, the read layer serves
-// what was stored, a day's advisories keep to that Beijing day, retention prunes old bars, and the
-// content push records the advisory as skipped while the channel valve is off.
+// what was stored, a day's advisories keep to that Beijing day, the report block reads the day before,
+// retention prunes old bars, and the content push records the advisory as skipped while the channel valve is off.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { sql } from "@aihot/backend/db";
 import { closeDb } from "@aihot/backend/db";
 import { storeQuotes } from "../backend/quotes.ts";
-import { latestQuotes, advisoriesForDay, currentLevels, recentDrivers } from "../backend/read.ts";
+import { dayReport, lastClosedBar, latestQuotes, advisoriesForDay, currentLevels, recentDrivers } from "../backend/read.ts";
 import { intradayCandles } from "../backend/candles.ts";
 import { marketServer } from "../server.ts";
+import { twinFired } from "../backend/evaluate.ts";
 import type { RoutedQuote } from "../backend/providers/router.ts";
 
 const at = (iso: string) => new Date(iso);
@@ -71,6 +72,46 @@ test("advisoriesForDay keeps one Beijing calendar day", async () => {
   const day2 = await advisoriesForDay("XAUUSD", "2026-12-02");
   assert.equal(day2.length, 1);
   assert.equal(day2[0]!.rule, "near_level");
+});
+
+test("dayReport carries the day before's push-level signals and the events still ahead", async () => {
+  const report = await dayReport("2026-12-02");
+  assert.equal(report.date, "2026-12-02");
+  // The 1st's breakout makes the paper of the 2nd; the 2nd's near-level is context and not the day before's.
+  assert.deepEqual(report.advisories.map((a) => a.rule), ["breakout"]);
+  assert.ok(report.events.length > 0);
+  assert.ok(report.events.every((e) => `${e.beijing.day} ${e.beijing.time}` >= "2026-12-02 08:00"), "nothing already out when the paper was set");
+});
+
+test("lastClosedBar reads the last daily bar before a Beijing day, changed against the one before", async () => {
+  await sql`
+    INSERT INTO market_candles (symbol, bar, ts, open, high, low, close, volume, source_name)
+    VALUES
+      ('TST', '1d', '2026-12-01T00:00:00+08:00', 3600, 3610, 3590, 3600, 1, '东方财富'),
+      ('TST', '1d', '2026-12-02T00:00:00+08:00', 3600, 3660, 3590, 3650, 1, '东方财富'),
+      ('TST', '1d', '2026-12-03T00:00:00+08:00', 3650, 3700, 3640, 3690, 1, '东方财富')
+    ON CONFLICT (symbol, bar, ts) DO NOTHING`;
+  // The report of the 3rd reviews the 2nd: the 3rd's own bar was still forming when it came out.
+  const bar = await lastClosedBar("TST", "2026-12-03");
+  assert.equal(bar?.day, "2026-12-02");
+  assert.deepEqual(bar && [bar.open, bar.high, bar.low, bar.close], [3600, 3660, 3590, 3650]);
+  assert.ok(bar && Math.abs(bar.changePercent! - 50 / 36) < 1e-9);
+  const first = await lastClosedBar("TST", "2026-12-02");
+  assert.equal(first?.changePercent, null, "the first stored bar has nothing before it");
+  assert.equal(await lastClosedBar("TST", "2026-12-01"), null);
+});
+
+test("one event on London spot and on COMEX is news once: its twin inside the window is not new", async () => {
+  const at = new Date("2026-12-03T18:05:00+08:00");
+  await sql`
+    INSERT INTO market_advisories (symbol, rule, direction, strength, price, level, title, body, payload, dedupe_key, occurred_at)
+    VALUES ('XAUUSD', 'breakout', 'up', 3, 3716, 3700, '突破', '站上整数关口', '{}', 'test-twin-1', ${at})
+    ON CONFLICT (dedupe_key) DO NOTHING`;
+  const breakout = { rule: "breakout", direction: "up" as const, variant: undefined };
+  assert.ok(await twinFired("XAUUSD", breakout, new Date(at.getTime() + 5 * 60_000)), "futures broke it five minutes later");
+  assert.ok(!(await twinFired("XAUUSD", breakout, new Date(at.getTime() + 31 * 60_000))), "half an hour later is another event");
+  assert.ok(!(await twinFired("XAUUSD", { rule: "breakout", direction: "down", variant: undefined }, at)), "the other direction is another event");
+  assert.ok(!(await twinFired("GC", breakout, at)), "nothing on the futures side yet");
 });
 
 test("intraday candles come back with their full OHLCV, oldest first", async () => {

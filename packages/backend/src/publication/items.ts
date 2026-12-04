@@ -8,6 +8,7 @@ import { isChineseText } from "../lib/text.ts";
 import { isEmptyOrLinkOnly, withXArticle } from "../content/posts.ts";
 import { proxiedImage, proxiedImageSet } from "../media/imgproxy.ts";
 import { sourceOwnsPost } from "../sources/account.ts";
+import { cardMarksFor } from "../modules.ts";
 import { displayTags, publicSourceName } from "./rules.ts";
 import { foldableSelectionCondition, seatedCondition, storyReportCondition } from "./scope.ts";
 
@@ -235,6 +236,12 @@ export function toFeedItemSummary(row: ItemRow): FeedItemSummary {
       quoted: x.quoted ? { authorName: x.quoted.authorName, handle: x.quoted.handle, text: x.quoted.text, translation: x.quoted.translation } : null,
     } : null,
   };
+}
+
+/** A page of cards with the modules' marks on them (ServerModule.cardMarks), where a module has one. */
+export async function withCardMarks<T extends FeedItemSummary>(items: T[]): Promise<T[]> {
+  const marks = await cardMarksFor(items.map((i) => i.id));
+  return items.map((i) => (marks[i.id] ? { ...i, marks: marks[i.id] } : i));
 }
 
 /**

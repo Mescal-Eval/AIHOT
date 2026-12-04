@@ -12,9 +12,11 @@ import { runDaily } from "./backend/daily.ts";
 import { evaluate } from "./backend/evaluate.ts";
 import { llmsLines } from "./backend/llms.ts";
 import { refreshMacro } from "./backend/macro.ts";
+import { runImpact } from "./backend/impact.ts";
 import { PAID_SERVICE } from "./backend/providers/paid.ts";
-import { pollQuotes, quotesAgeMs } from "./backend/quotes.ts";
+import { pollEquities, pollQuotes, quotesAgeMs } from "./backend/quotes.ts";
 import { runSentiment } from "./backend/sentiment.ts";
+import { sentimentMarks } from "./backend/read.ts";
 
 /** A 1m/5m bar is worth a poll only while the metal trades; weekends and the CME break are quiet. */
 export function goldOpen(now = new Date()): boolean {
@@ -40,12 +42,19 @@ export const marketServer = defineServerModule({
   },
   schedules: [
     { name: "market.poll", cron: "* * * * *", missed: "skip", run: pollQuotes, when: collecting },
+    // Gold ETFs and miners move only while the A-share and Hong Kong boards trade; the job stays
+    // quiet outside those hours.
+    { name: "market.equities", cron: "*/5 * * * *", missed: "skip", run: pollEquities, when: collecting },
     { name: "market.candles", cron: "*/5 * * * *", missed: "skip", run: refreshIntraday, when: collecting },
     { name: "market.evaluate", cron: "*/5 * * * *", missed: "skip", run: evaluate, when: collecting },
     { name: "market.sentiment", cron: "*/5 * * * *", missed: "skip", run: () => runSentiment(20), when: collecting },
+    // What gold did after each classified report; comes back until its 4-hour horizon is reached.
+    { name: "market.impact", cron: "*/15 * * * *", missed: "skip", run: () => runImpact(), when: collecting },
     { name: "market.macro", cron: "30 9 * * *", missed: "skip", run: refreshMacro, when: collecting },
     { name: "market.daily", cron: "0 7 * * *", missed: "once", run: runDaily, when: collecting },
   ],
+  // Feed cards: whether the classifier reads a selected report as lifting or weighing on gold.
+  cardMarks: (articleIds) => sentimentMarks(articleIds),
   retention: async () => {
     const oneMinute = await sql`DELETE FROM market_candles WHERE bar = '1m' AND ts < now() - interval '7 days' RETURNING 1`;
     const fiveMinute = await sql`DELETE FROM market_candles WHERE bar = '5m' AND ts < now() - interval '90 days' RETURNING 1`;

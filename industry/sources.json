@@ -231,6 +231,81 @@
       ],
       "site_fulltext": false,
       "syndicate_fulltext": false
+    },
+    {
+      "id": "web-eastmoney-gold",
+      "name": "东方财富黄金频道",
+      "kind": "web_list",
+      "config": {
+        "url": "https://gold.eastmoney.com/",
+        "allowUrlPrefixes": [
+          "https://finance.eastmoney.com/a/"
+        ],
+        "detail": {
+          "maxFetches": 20,
+          "publishedAtSelector": ".tipbox .infos .item",
+          "titleSelector": "div.title"
+        },
+        "_aihot": {
+          "initialBackfillLimit": 12
+        }
+      },
+      "tier": "T2",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 20,
+      "tags": [
+        "媒体",
+        "黄金",
+        "金价"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-yahoo-gold",
+      "name": "Yahoo 黄金期金新闻",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://finance.yahoo.com/rss/2.0/headline?s=GC%3DF&region=US&lang=en-US",
+        "acceptLanguage": "en-US,en;q=0.9",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T2",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 60,
+      "tags": [
+        "媒体",
+        "金价"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-yahoo-gold-etf",
+      "name": "Yahoo 黄金 ETF 新闻",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://finance.yahoo.com/rss/2.0/headline?s=GLD&region=US&lang=en-US",
+        "acceptLanguage": "en-US,en;q=0.9",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T2",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 120,
+      "tags": [
+        "媒体",
+        "黄金",
+        "ETF"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
     }
   ]
 }

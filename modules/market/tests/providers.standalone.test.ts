@@ -5,11 +5,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { quotesFromSinaText } from "../backend/providers/sina.ts";
 import { candlesFromEastKlines, quoteFromEastData } from "../backend/providers/eastmoney.ts";
-import { symbolDef, SYMBOLS } from "../backend/symbols.ts";
-import { allowedNumbers, commentUsable, grounded } from "../backend/commentary.ts";
+import { CANDLE_SYMBOLS, EQUITY_SYMBOLS, ETF_SYMBOLS, symbolDef, SYMBOLS } from "../backend/symbols.ts";
+import { asiaEquitiesOpen } from "../backend/quotes.ts";
+import { allowedNumbers, commentUsable, fallbackComment, grounded } from "../backend/commentary.ts";
 
 const SINA_TEXT = `var hq_str_hf_XAU="3634.71,3626.590,3634.71,3635.06,3642.99,3587.44,14:21:00,3626.59,3628.57,0,0,0,2026-12-01,伦敦金（现货黄金）";
 var hq_str_hf_GC="3661.396,,3660.500,3660.900,3669.400,3613.100,14:21:22,3665.800,3653.000,0,3,1,2026-12-01,纽约黄金,0";
+var hq_str_hf_XAG="45.39,46.09,45.39,45.44,46.09,45.37,10:13:00,45.90,45.95,0,0,0,2026-12-04,伦敦银（现货白银）";
 var hq_str_DINIW="14:21:21,104.4056,104.4056,104.4323,1328,104.4505,104.4557,104.3229,104.4056,美元指数,2026-12-01";
 var hq_str_fx_susdcny="14:20:01,6.6526000000,6.6527000000,6.6528000000,15.0000000000,6.6530000000,6.6535000000,6.6520000000,6.6526000000,在岸人民币,-0.0030,-0.0002,0.0015,此行情由新浪财经计算得出,0.0000,0.0000,,2026-12-01";`;
 
@@ -23,6 +25,9 @@ test("sina payload → quotes for every wanted family", () => {
   assert.equal(byKey.XAUUSD?.low, 3587.44);
   assert.equal(byKey.XAUUSD?.quoteAt.toISOString(), new Date("2026-12-01T14:21:00+08:00").toISOString());
   assert.equal(byKey.GC?.price, 3661.396);
+  assert.equal(byKey.XAGUSD?.price, 45.39);
+  assert.equal(byKey.XAGUSD?.previousClose, 45.9);
+  assert.equal(byKey.XAGUSD?.quoteAt.toISOString(), new Date("2026-12-04T10:13:00+08:00").toISOString());
   assert.equal(byKey.DXY?.price, 104.4056);
   assert.equal(byKey.DXY?.previousClose, 104.4323);
   assert.equal(byKey.USDCNY?.price, 6.6526);
@@ -56,6 +61,24 @@ test("eastmoney klines parse dates, OHLCV and Beijing stamps", () => {
   assert.equal(daily[0]!.ts.toISOString(), new Date("2026-11-25T00:00:00+08:00").toISOString());
 });
 
+test("the equities stay off the fast poll and out of the candles; silver is polled and charted like gold", () => {
+  for (const key of EQUITY_SYMBOLS) {
+    assert.ok(symbolDef(key)!.eastSecid, `${key} needs an Eastmoney code for its own poll`);
+    assert.ok(!CANDLE_SYMBOLS.includes(key), `${key} has no candles or signals`);
+  }
+  assert.ok(CANDLE_SYMBOLS.includes("XAUUSD") && CANDLE_SYMBOLS.includes("XAGUSD"));
+  assert.deepEqual(ETF_SYMBOLS.map((s) => s.key), EQUITY_SYMBOLS.filter((k) => symbolDef(k)!.role === "etf"));
+});
+
+test("the equities' poll keeps to the A-share and Hong Kong trading hours, Beijing time", () => {
+  const at = (iso: string) => new Date(iso);
+  assert.ok(asiaEquitiesOpen(at("2026-12-04T02:00:00Z")), "10:00 on a Friday");
+  assert.ok(asiaEquitiesOpen(at("2026-12-04T04:00:00Z")), "12:00: Hong Kong's morning is closing, A-shares at lunch");
+  assert.ok(!asiaEquitiesOpen(at("2026-12-04T00:30:00Z")), "08:30, before the open");
+  assert.ok(!asiaEquitiesOpen(at("2026-12-04T09:00:00Z")), "17:00, both boards closed");
+  assert.ok(!asiaEquitiesOpen(at("2026-12-05T02:00:00Z")), "Saturday");
+});
+
 const INPUT = {
   symbol: "XAUUSD", symbolName: "伦敦金现", unit: "美元/盎司",
   advisoryTitle: "伦敦金现突破20日高点 4000.00", advisoryBody: "伦敦金现报 4005.00，站上20日高点。",
@@ -74,4 +97,32 @@ test("comment guard: numbers must be on the allow-list, trade words are banned",
   assert.ok(commentUsable("金价报 4005.50，上方关注 4050，下方关注 3980.25。", allowed));
   assert.ok(!commentUsable("建议在 4005.50 买入，止损 3980。", allowed));
   assert.ok(!commentUsable("目标价 4050。", allowed));
+});
+
+test("comment guard: figures the inputs themselves carry may be repeated", () => {
+  // The model repeating the signal's own "0.15 倍 ATR" or a headline's month is not an invention.
+  const allowed = allowedNumbers({
+    ...INPUT,
+    advisoryBody: "伦敦金现报 4005.00，站上20日高点超过 0.15 倍 ATR。",
+    recentNews: ["美国11月ADP新增7.6万人低于预期"],
+  });
+  assert.ok(grounded("突破幅度超过0.15倍ATR。", allowed));
+  assert.ok(grounded("美国11月ADP新增7.6万人低于预期。", allowed));
+  assert.ok(!grounded("站上20日高点，下一站 4100。", allowed));
+});
+
+test("fallback comment: a broken level becomes support and is never named as overhead", () => {
+  const text = fallbackComment({
+    ...INPUT, rule: "breakout", level: 4000,
+    resistance: [{ price: 4000, kind: "20日高点" }, { price: 4050, kind: "整数关口" }],
+  });
+  assert.ok(text.includes("突破的 4000.00 转为近端支撑。"));
+  assert.ok(text.includes("上方关注整数关口 4050.00。"));
+  assert.ok(!text.includes("上方关注20日高点 4000.00"));
+  // A macro signal leads with its own sentence, not with the tape.
+  const macro = fallbackComment({
+    ...INPUT, rule: "real_yield_jump", level: null,
+    advisoryTitle: "10年实际利率单日上行 10bp", advisoryBody: "实际利率收于 2.88%（+10bp）。",
+  });
+  assert.ok(macro.startsWith("实际利率收于 2.88%（+10bp）。"));
 });

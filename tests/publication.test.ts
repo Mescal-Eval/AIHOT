@@ -23,6 +23,9 @@ import { digestReports } from "@aihot/backend/publication/story-evidence";
 import { v1Items } from "@aihot/backend/publication/v1";
 import { SELECTION } from "@aihot/industry/selection";
 import { loadItemShare } from "@aihot/backend/publication/og";
+import { withCardMarks } from "@aihot/backend/publication/items";
+import { installModules, serverModules } from "@aihot/backend/modules";
+import type { FeedItemSummary } from "@aihot/contracts/site";
 import { buildApp } from "../apps/api/src/app.ts";
 
 const T = tag();
@@ -879,4 +882,18 @@ test("restoring normal display after a clean update never re-exposes pre-suppres
   assert.ok(snapItem);
   assert.equal(snapItem.title, cleanZhV3);
   assert.equal(snapItem.originalTitle, cleanRawTitle);
+});
+
+test("a module's card marks reach feed cards by module name; a card it does not answer for is left as it is", async () => {
+  const installed = serverModules();
+  installModules([{ name: "mark-test", cardMarks: async (ids) => Object.fromEntries(ids.filter((id) => id !== "plain").map((id) => [id, { direction: "bullish" }])) }]);
+  try {
+    const plain = { id: "plain" };
+    const [marked, same] = await withCardMarks([{ id: "marked" }, plain] as FeedItemSummary[]);
+    assert.deepEqual((marked as { marks?: unknown }).marks, { "mark-test": { direction: "bullish" } });
+    assert.equal(same, plain);
+    assert.deepEqual(await withCardMarks([]), []);
+  } finally {
+    installModules(installed);
+  }
 });

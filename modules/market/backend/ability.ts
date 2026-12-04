@@ -4,20 +4,49 @@ import { SITE } from "@aihot/site";
 import { beijingStamp } from "@aihot/contracts/time";
 import { z } from "zod";
 import { latestQuotes, recentAdvisories, currentLevels, latestStance, recentDrivers } from "./read.ts";
+import { macroSnapshot, type MacroSnapshot } from "./macro.ts";
 import { stanceZh } from "./stance.ts";
 
 const DISCLAIMER = "报价与关键点由规则自动计算，可能有延迟或错误，不构成投资建议。";
 
-function quoteLine(q: { name: string; price: number; digits: number; changePercent: number | null; unit: string; delayed: boolean }): string {
-  const change = q.changePercent === null ? "" : `（${q.changePercent > 0 ? "+" : ""}${q.changePercent.toFixed(2)}%）`;
+const signed = (value: number, digits = 2) => `${value > 0 ? "+" : ""}${value.toFixed(digits)}`;
+
+function quoteText(q: { price: number; digits: number; changePercent: number | null; unit: string; delayed: boolean }): string {
+  const change = q.changePercent === null ? "" : `（${signed(q.changePercent)}%）`;
   const mark = q.delayed ? "〔延迟〕" : "";
-  return `- ${q.name}：${q.price.toFixed(q.digits)}${q.unit ? ` ${q.unit}` : ""}${change}${mark}`;
+  return `${q.price.toFixed(q.digits)}${q.unit ? ` ${q.unit}` : ""}${change}${mark}`;
 }
 
-/** "现在行情如何" 的完整回答：报价、关键位、倾向、今天的新闻驱动、最近的信号。 */
+function quoteLine(q: { name: string; price: number; digits: number; changePercent: number | null; unit: string; delayed: boolean }): string {
+  return `- ${q.name}：${quoteText(q)}`;
+}
+
+/** 金银比、黄金ETF（含份额）与黄金股：金价旁边还有什么在交易。 */
+function relatedLines(macro: MacroSnapshot, quotes: Awaited<ReturnType<typeof latestQuotes>>): string[] {
+  const lines: string[] = [];
+  if (macro.ratio) {
+    const r = macro.ratio;
+    lines.push("### 金银比", "", `${r.value.toFixed(2)}${r.changePercent !== null ? `（当日 ${signed(r.changePercent)}%）` : ""}${r.note ? `，${r.note}` : ""}。`);
+  }
+  const etfs = quotes.filter((q) => q.role === "etf");
+  const stocks = quotes.filter((q) => q.role === "stock");
+  if (etfs.length || stocks.length) {
+    lines.push("", "### 黄金ETF与黄金股", "");
+    for (const q of etfs) {
+      const flow = macro.etfs.find((e) => e.symbol === q.symbol);
+      lines.push(`- ${q.name}：${quoteText(q)}${flow ? `；份额 ${flow.shares.toFixed(2)} 亿份${flow.changePercent !== null ? `（${flow.day} 较 ${flow.previousDay} ${signed(flow.changePercent)}%）` : ""}` : ""}`);
+    }
+    const moves = stocks.flatMap((q) => (q.changePercent === null ? [] : [q.changePercent]));
+    if (moves.length) lines.push(`- 黄金股等权均值：${signed(moves.reduce((a, b) => a + b, 0) / moves.length)}%（${moves.length} 只）`);
+    for (const q of stocks) lines.push(quoteLine(q));
+  }
+  return lines;
+}
+
+/** "现在行情如何" 的完整回答：报价、关键位、倾向、金银比与黄金ETF、今天的新闻驱动、最近的信号。 */
 export async function marketAnswer(): Promise<string> {
-  const [quotes, levels, stance, advisories, drivers] = await Promise.all([
-    latestQuotes(), currentLevels("XAUUSD"), latestStance("XAUUSD"), recentAdvisories(8), recentDrivers(24),
+  const [quotes, levels, stance, advisories, drivers, macro] = await Promise.all([
+    latestQuotes(), currentLevels("XAUUSD"), latestStance("XAUUSD"), recentAdvisories(8), recentDrivers(24), macroSnapshot(),
   ]);
   const lines: string[] = [`## ${SITE.name}黄金行情（${beijingStamp(new Date())}）`, ""];
   if (!quotes.length) {
@@ -26,7 +55,8 @@ export async function marketAnswer(): Promise<string> {
   }
   lines.push("### 报价", "");
   const gold = quotes.filter((q) => q.role === "gold");
-  const rest = quotes.filter((q) => q.role !== "gold");
+  // The ETFs and miners have their own section below.
+  const rest = quotes.filter((q) => q.role === "domestic" || q.role === "driver");
   for (const q of [...gold, ...rest]) lines.push(quoteLine(q));
   if (levels.levels) {
     const l = levels.levels;
@@ -40,6 +70,8 @@ export async function marketAnswer(): Promise<string> {
     lines.push("", "### 综合倾向", "");
     lines.push(`${stance.day}：${stanceZh(stance.stance)}（技术 ${stance.technical.toFixed(2)}，新闻情绪 ${stance.sentiment.toFixed(2)}）。${stance.reasons.join("；")}。`);
   }
+  const related = relatedLines(macro, quotes);
+  if (related.length) lines.push("", ...related);
   const driversTotal = drivers.bullish + drivers.bearish + drivers.neutral;
   if (driversTotal > 0) {
     lines.push("", `### 今日新闻驱动（近 24 小时 ${driversTotal} 条）`, "");
@@ -78,7 +110,7 @@ export const marketAbilities = [
     mcp: {
       tool: "get_market",
       use: "for current gold quotes, key levels and the day's stance",
-      description: `Get current gold market quotes (XAU/USD spot, COMEX futures, domestic gold, USD index, US 10Y), today's key support/resistance levels and the rule-based stance. Read-only market data; not investment advice.`,
+      description: `Get current gold market quotes (XAU/USD spot, COMEX futures, London silver, domestic gold, USD index, US 10Y), the gold/silver ratio, A-share gold ETFs (with shares outstanding) and gold miners, today's key support/resistance levels and the rule-based stance. Read-only market data; not investment advice.`,
       input: MARKET_INPUT,
       run: async () => ({ text: await marketAnswer(), structured: { quotes: await latestQuotes() } }),
     },

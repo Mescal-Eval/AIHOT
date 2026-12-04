@@ -9,6 +9,8 @@ export interface Level {
   kind: string;
   /** How many recent closes sat within the cluster tolerance; higher = watched more. */
   weight: number;
+  /** The round number inside the cluster when another line names it: the confluence is worth showing. */
+  near?: number;
 }
 
 export interface LevelSet {
@@ -22,15 +24,26 @@ export interface LevelSet {
 }
 
 const MAX_PER_SIDE = 3;
+const ROUND = "整数关口";
 
-function cluster(levels: Level[], tolerance: number): Level[] {
+/**
+ * Levels within `tolerance` of each other report once. The cluster takes the price and kind of a
+ * line read off a chart (a pivot, a mean, a range bound) and notes the round number beside it:
+ * reporting "整数关口 3750" for a 20-day mean at 3780 hid the line itself, 30 dollars off.
+ */
+export function clusterLevels(levels: Level[], tolerance: number): Level[] {
   const sorted = [...levels].sort((a, b) => a.price - b.price);
   const out: Level[] = [];
   for (const level of sorted) {
     const last = out.at(-1);
     if (last && Math.abs(level.price - last.price) <= tolerance) {
-      // Merge into the existing cluster: keep the better-known price, add the weight.
       last.weight += level.weight;
+      const round = level.kind === ROUND;
+      if (last.kind === ROUND && !round) {
+        out[out.length - 1] = { price: level.price, kind: level.kind, weight: last.weight, near: last.price };
+      } else if (round && last.near === undefined) {
+        last.near = level.price;
+      }
       continue;
     }
     out.push({ ...level });
@@ -84,14 +97,18 @@ export function keyLevels(symbol: string, day: string, bars: DailyCandle[], roun
     const first = Math.floor((reference - span) / roundStep) * roundStep;
     for (let p = first; p <= reference + span; p += roundStep) {
       if (p <= 0) continue;
-      candidates.push({ price: p, kind: "整数关口", weight: touches(closes, p, tolerance) });
+      candidates.push({ price: p, kind: ROUND, weight: touches(closes, p, tolerance) });
     }
   }
 
-  const clustered = cluster(candidates.filter((c) => Number.isFinite(c.price) && c.price > 0), tolerance);
-  const resistance = clustered.filter((l) => l.price > reference * (1 + tolerance / reference * 0.5))
+  // A line the price is already at is not a level. Such candidates go before clustering: kept, a
+  // mean just inside the margin would swallow the round number just outside it into its cluster.
+  const margin = tolerance * 0.5;
+  const live = candidates.filter((c) => Number.isFinite(c.price) && c.price > 0 && Math.abs(c.price - reference) > margin);
+  const clustered = clusterLevels(live, tolerance);
+  const resistance = clustered.filter((l) => l.price > reference)
     .sort((a, b) => a.price - b.price).slice(0, MAX_PER_SIDE).sort((a, b) => b.price - a.price);
-  const support = clustered.filter((l) => l.price < reference * (1 - tolerance / reference * 0.5))
+  const support = clustered.filter((l) => l.price < reference)
     .sort((a, b) => b.price - a.price).slice(0, MAX_PER_SIDE);
   const pivot = history.length ? (history.at(-1)!.high + history.at(-1)!.low + history.at(-1)!.close) / 3 : null;
   return { symbol, day, reference, resistance, support, pivot };

@@ -1,8 +1,9 @@
-// Poll job: fetch one routed quote set and upsert it into market_quotes. The public API and the
+// Poll jobs: fetch one routed quote set and upsert it into market_quotes. The public API and the
 // pages read only this table — nothing fetches upstream from a request handler.
 import { sql } from "@aihot/backend/db";
-import { fetchQuotes, type RoutedQuote } from "./providers/router.ts";
-import { SYMBOLS } from "./symbols.ts";
+import { beijingDate, beijingTime } from "@aihot/contracts/time";
+import { fetchEquityQuotes, fetchQuotes, type RoutedQuote } from "./providers/router.ts";
+import { EQUITY_SYMBOLS, SYMBOLS } from "./symbols.ts";
 
 export interface PollResult {
   symbols: number;
@@ -10,11 +11,28 @@ export interface PollResult {
   stored: number;
 }
 
-/** One poll cycle: every followed symbol, best source per symbol. */
+/** One poll cycle: every followed symbol of the fast group, best source per symbol. */
 export async function pollQuotes(now = new Date()): Promise<PollResult> {
   const routed = await fetchQuotes(now);
   const stored = await storeQuotes(routed, now);
-  return { symbols: SYMBOLS.length, fetched: routed.length, stored };
+  return { symbols: SYMBOLS.length - EQUITY_SYMBOLS.length, fetched: routed.length, stored };
+}
+
+/**
+ * The equities' own poll (every few minutes). The A-share and Hong Kong boards trade 09:30–16:00
+ * Beijing with a lunch break, so outside that window nothing moves and nothing is asked of the source.
+ */
+export function asiaEquitiesOpen(now = new Date()): boolean {
+  const date = beijingDate(now.toISOString());
+  const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+  const clock = beijingTime(now);
+  return weekday !== 0 && weekday !== 6 && clock >= "09:15" && clock <= "16:10";
+}
+
+export async function pollEquities(now = new Date()): Promise<PollResult> {
+  if (!asiaEquitiesOpen(now)) return { symbols: EQUITY_SYMBOLS.length, fetched: 0, stored: 0 };
+  const routed = await fetchEquityQuotes(now);
+  return { symbols: EQUITY_SYMBOLS.length, fetched: routed.length, stored: await storeQuotes(routed, now) };
 }
 
 /** Upserts a routed quote set; an older quote never overwrites a newer one. Testable against the DB. */

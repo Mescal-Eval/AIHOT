@@ -4,6 +4,7 @@ import { fetchPaidQuote } from "./paid.ts";
 import { fetchSinaQuotes } from "./sina.ts";
 import { fetchEastQuotes } from "./eastmoney.ts";
 import { paidPollSeconds } from "../config.ts";
+import { EQUITY_SYMBOLS, symbolDef } from "../symbols.ts";
 import type { Quote } from "./types.ts";
 
 export interface RoutedQuote extends Quote {
@@ -82,3 +83,9 @@ async function fetchPaidIfDue(now: Date): Promise<Quote | null> {
 
 /** How long ago the last paid attempt started (for diagnostics). */
 export const paidLastAttemptAgo = () => lastPaidAt ? Date.now() - lastPaidAt : null;
+
+/** The gold ETFs and miners on their own, slower poll: Eastmoney carries each of them alone. */
+export async function fetchEquityQuotes(now = new Date()): Promise<RoutedQuote[]> {
+  const defs = EQUITY_SYMBOLS.map((key) => symbolDef(key)!);
+  return (await fetchEastQuotes(defs)).map((q) => withDelay(q, now.getTime()));
+}

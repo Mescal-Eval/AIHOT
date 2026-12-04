@@ -16,6 +16,10 @@ import { MediaThumbs, SourceLine, StarButton, readTone } from "./parts";
 import { GroupButton, GroupSources } from "./ReadingGroup";
 import { QuotedLine } from "../item/QuotedPost";
 import { rememberPreview } from "../item/preview";
+import { loadParts } from "../../site-modules";
+
+// The modules' marks for a card's header, loaded with the feed (site/modules/web.ts).
+const CARD_MARK_PARTS = await loadParts((m) => m.cardMark);
 
 export interface FeedItemProps {
   item: FeedItemSummary;
@@ -64,6 +68,14 @@ export const FeedItem = memo(function FeedItem({ item, group, filters, read = fa
             {item.sameEvent ? <SameEventBadge /> : <SelectedBadge />}
           </span>
         )}
+        {CARD_MARK_PARTS.map(({ name, part: CardMark }) => {
+          const mark = item.marks?.[name];
+          return mark === undefined ? null : (
+            <span key={name} className="inline-flex">
+              <CardMark mark={mark} />
+            </span>
+          );
+        })}
         <span className="ml-auto flex shrink-0 items-center gap-1 pl-2 lg:gap-1.5">
           <span className="hidden lg:inline-flex">
             <ScoreLabel score={item.score} />

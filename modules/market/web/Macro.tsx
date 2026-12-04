@@ -10,14 +10,20 @@ interface MacroSeries {
   note: string;
 }
 
-interface MacroData {
+export interface MacroData {
   updated: string | null;
   rates: MacroSeries[];
   cot: MacroSeries | null;
-  nextEvents: Array<{ day: string; label: string; exact: boolean }>;
+  premium: { percent: number; au0: number; implied: number; note: string } | null;
+  /** The gold/silver ratio and the gold ETFs' shares (the Related panel reads these). */
+  ratio?: { value: number; changePercent: number | null; percentile: number | null; note: string } | null;
+  etfs?: Array<{ symbol: string; name: string; shares: number; day: string; previousDay: string | null; changePercent: number | null }>;
+  nextEvents: Array<{ day: string; label: string; exact: boolean; beijing: { day: string; time: string } }>;
 }
 
-const fmtSeries = (s: MacroSeries) => s.latest.toFixed(s.key === "real_yield_10y" || s.key === "breakeven_10y" ? 2 : 0);
+const fmtSeries = (s: MacroSeries) =>
+  s.key === "shfe_premium" ? `${s.latest > 0 ? "+" : ""}${s.latest.toFixed(2)}`
+  : s.latest.toFixed(s.key === "real_yield_10y" || s.key === "breakeven_10y" ? 2 : 0);
 
 const fmtDelta = (s: MacroSeries) => {
   if (s.delta === null) return "";
@@ -26,7 +32,11 @@ const fmtDelta = (s: MacroSeries) => {
 };
 
 export function Macro({ data }: { data: MacroData | null }) {
-  const rows = data ? [...data.rates, ...(data.cot ? [data.cot] : [])] : [];
+  // The premium leads: it is the one reading here the free terminals do not carry.
+  const premium = data?.premium
+    ? { key: "shfe_premium", label: "沪金溢价（沪金主连对国际价）", unit: "%", latest: data.premium.percent, delta: null, note: data.premium.note }
+    : null;
+  const rows = data ? [...(premium ? [premium] : []), ...data.rates, ...(data.cot ? [data.cot] : [])] : [];
   return (
     <section className="card mt-4 p-4">
       <h2 className="mb-3 text-[15px] font-semibold text-ink">量化参考 <span className="text-[12px] font-normal text-ink-4">宏观锚与机构仓位</span></h2>
@@ -52,11 +62,11 @@ export function Macro({ data }: { data: MacroData | null }) {
       )}
       {data?.nextEvents?.length ? (
         <div className="mt-3 border-t border-line-soft pt-2.5">
-          <p className="mb-1 text-[12px] font-medium text-ink-3">接下来看什么</p>
+          <p className="mb-1 text-[12px] font-medium text-ink-3">接下来看什么 <span className="font-normal text-ink-4">北京时间</span></p>
           <ul className="space-y-1">
             {data.nextEvents.map((e) => (
-              <li key={e.day + e.label} className="flex items-baseline gap-2 text-[13px]">
-                <span className="tabular-nums text-ink">{e.day.slice(5).replace("-", "/")}</span>
+              <li key={e.beijing.day + e.label} className="flex items-baseline gap-2 text-[13px]">
+                <span className="tabular-nums text-ink">{e.beijing.day.slice(5).replace("-", "/")} <span className="text-ink-2">{e.beijing.time}</span></span>
                 <span className="text-ink-3">{e.label}</span>
                 {!e.exact && <span className="text-[11px] text-ink-4">预计</span>}
               </li>
@@ -65,7 +75,7 @@ export function Macro({ data }: { data: MacroData | null }) {
         </div>
       ) : null}
       <p className="mt-3 border-t border-line-soft pt-2 text-[12px] text-ink-4">
-        实际利率与盈亏通胀来自 FRED（日度），COT 仓位来自 CFTC 周报（覆盖周二仓位、周五发布）。数据解读由规则生成，仅供参考。
+        实际利率与盈亏通胀来自 FRED（日度），COT 仓位来自 CFTC 周报（覆盖周二仓位、周五发布），沪金溢价由实时报价换算。数据解读由规则生成，仅供参考。
       </p>
     </section>
   );

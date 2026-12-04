@@ -7,8 +7,12 @@ export interface SymbolDef {
   name: string;
   unit: string;
   digits: number;
-  /** gold: the metal itself; driver: macro drivers; domestic: CNY-denominated. */
-  role: "gold" | "driver" | "domestic";
+  /**
+   * gold: the monetary metals in dollars (candles, levels, signals); driver: macro drivers;
+   * domestic: CNY-denominated; etf / stock: the A-share and Hong Kong gold ETFs and miners, polled
+   * on their own slower schedule while those boards trade, with no candles or signals.
+   */
+  role: "gold" | "driver" | "domestic" | "etf" | "stock";
   /** Round-number step for key levels, in the symbol's own units (null: none). */
   roundStep: number | null;
   sinaCodes?: string[];
@@ -18,16 +22,37 @@ export interface SymbolDef {
 export const SYMBOLS: ReadonlyArray<SymbolDef> = [
   { key: "XAUUSD", name: "伦敦金现", unit: "美元/盎司", digits: 2, role: "gold", roundStep: 50, sinaCodes: ["hf_XAU"], eastSecid: "122.XAU" },
   { key: "GC", name: "COMEX 期金", unit: "美元/盎司", digits: 2, role: "gold", roundStep: 50, sinaCodes: ["hf_GC"], eastSecid: "101.GC00Y" },
+  { key: "XAGUSD", name: "伦敦银现", unit: "美元/盎司", digits: 2, role: "gold", roundStep: 1, sinaCodes: ["hf_XAG"], eastSecid: "122.XAG" },
   { key: "AU0", name: "沪金主连", unit: "元/克", digits: 2, role: "domestic", roundStep: 10, eastSecid: "113.aum" },
   { key: "AU9999", name: "黄金9999", unit: "元/克", digits: 2, role: "domestic", roundStep: 10, eastSecid: "118.AU9999" },
   { key: "DXY", name: "美元指数", unit: "", digits: 4, role: "driver", roundStep: 1, sinaCodes: ["DINIW"], eastSecid: "100.UDI" },
   { key: "US10Y", name: "美债10年收益率", unit: "%", digits: 4, role: "driver", roundStep: null, eastSecid: "171.US10Y" },
   { key: "USDCNY", name: "美元/人民币", unit: "", digits: 4, role: "driver", roundStep: null, sinaCodes: ["fx_susdcny"] },
+  // The two largest A-share gold ETFs: their shares outstanding are the domestic flow read.
+  { key: "518880", name: "黄金ETF华安", unit: "元", digits: 3, role: "etf", roundStep: null, eastSecid: "1.518880" },
+  { key: "159934", name: "黄金ETF易方达", unit: "元", digits: 3, role: "etf", roundStep: null, eastSecid: "0.159934" },
+  { key: "600547", name: "山东黄金", unit: "元", digits: 2, role: "stock", roundStep: null, eastSecid: "1.600547" },
+  { key: "600489", name: "中金黄金", unit: "元", digits: 2, role: "stock", roundStep: null, eastSecid: "1.600489" },
+  { key: "000975", name: "山金国际", unit: "元", digits: 2, role: "stock", roundStep: null, eastSecid: "0.000975" },
+  { key: "002155", name: "湖南黄金", unit: "元", digits: 2, role: "stock", roundStep: null, eastSecid: "0.002155" },
+  { key: "01818", name: "招金矿业", unit: "港元", digits: 3, role: "stock", roundStep: null, eastSecid: "116.01818" },
+  { key: "02899", name: "紫金矿业", unit: "港元", digits: 3, role: "stock", roundStep: null, eastSecid: "116.02899" },
 ];
 
 export const GOLD_SYMBOLS = ["XAUUSD", "GC"] as const;
 
-export const CANDLE_SYMBOLS = SYMBOLS.filter((s) => s.eastSecid).map((s) => s.key);
+/** Gold ETFs and miners: quotes only, on the slower poll. */
+export const isEquity = (def: Pick<SymbolDef, "role">) => def.role === "etf" || def.role === "stock";
+
+export const EQUITY_SYMBOLS = SYMBOLS.filter((s) => isEquity(s) && s.eastSecid).map((s) => s.key);
+
+/** Polled every minute with the gold price: everything Eastmoney quotes except the equities. */
+export const FAST_SYMBOLS = SYMBOLS.filter((s) => s.eastSecid && !isEquity(s));
+
+/** ETFs whose shares outstanding are snapshotted each morning (series `etf_shares_<key>` in market_macro). */
+export const ETF_SYMBOLS = SYMBOLS.filter((s) => s.role === "etf");
+
+export const CANDLE_SYMBOLS = FAST_SYMBOLS.map((s) => s.key);
 
 export function symbolDef(key: string): SymbolDef | null {
   return SYMBOLS.find((s) => s.key === key) ?? null;

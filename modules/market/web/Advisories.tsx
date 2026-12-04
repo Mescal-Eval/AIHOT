@@ -1,5 +1,7 @@
 // The advisories list on /market: recent key-point events with the model's comment when one was
 // written, newest first. Server-rendered from the page loader (refreshed with the page).
+import { beijingDate, beijingTime } from "@aihot/contracts/time";
+
 interface Advisory {
   id: number;
   title: string;
@@ -11,13 +13,20 @@ interface Advisory {
 
 const STRENGTH_LABEL = ["", "关注", "信号", "重要"];
 
-interface Performance {
+export interface Performance {
   windowDays: number;
   rules: Array<{ rule: string; total: number; success: number; fail: number; pending: number; rate: number | null }>;
+  review: {
+    days: number;
+    from: string | null;
+    to: string | null;
+    stats: Array<{ rule: string; signals: number; stood: number; failed: number; rate: number | null; base: number | null }>;
+  } | null;
 }
 
 const RULE_ZH: Record<string, string> = { breakout: "向上突破", breakdown: "向下跌破" };
 const pctText = (rate: number | null) => (rate === null ? "—" : `${Math.round(rate * 100)}%`);
+const dayText = (day: string | null) => (day ? day.slice(2).replace(/-/g, ".") : "—");
 
 export function Advisories({ items, performance }: { items: Advisory[]; performance: Performance | null }) {
   return (
@@ -31,12 +40,31 @@ export function Advisories({ items, performance }: { items: Advisory[]; performa
             <li key={a.id} className="py-3">
               <div className="flex items-baseline justify-between gap-3">
                 <p className="text-[14px] font-medium text-ink">{a.title}</p>
-                <span className="shrink-0 text-[11px] text-ink-4">{STRENGTH_LABEL[a.strength] ?? ""}</span>
+                <span className="shrink-0 text-[11px] tabular-nums text-ink-4">{beijingDate(a.occurredAt).slice(5)} {beijingTime(a.occurredAt)} · {STRENGTH_LABEL[a.strength] ?? ""}</span>
               </div>
               <p className="mt-1 text-[13px] leading-relaxed text-ink-2">{a.comment ?? a.body}</p>
             </li>
           ))}
         </ul>
+      )}
+      {performance?.review && performance.review.stats.some((s) => s.signals > 0) && (
+        <div className="mt-3 border-t border-line-soft pt-2.5">
+          <p className="mb-1 text-[12px] font-medium text-ink-3">
+            历史复核（{dayText(performance.review.from)} 至 {dayText(performance.review.to)}，{performance.review.days} 个交易日，收盘价口径）
+          </p>
+          <ul className="space-y-0.5">
+            {performance.review.stats.map((s) => (
+              <li key={s.rule} className="flex items-baseline justify-between text-[12.5px] tabular-nums">
+                <span className="text-ink-3">{RULE_ZH[s.rule] ?? s.rule} {s.signals} 次</span>
+                <span className="text-ink-2">
+                  第三日仍站住 {pctText(s.rate)}
+                  {s.base !== null && <span className="ml-1 text-ink-4">（任意一天 {Math.round(s.base * 100)}%）</span>}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1 text-[11.5px] leading-relaxed text-ink-4">只用每日收盘价逐日走查这条规则自身的记录：描述过去，不承诺未来。</p>
+        </div>
       )}
       {performance && performance.rules.length > 0 && (
         <div className="mt-3 border-t border-line-soft pt-2.5">

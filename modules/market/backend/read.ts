@@ -1,11 +1,14 @@
 // The module's public read layer: the API routes, the RSS, the Agent answers and the page all read
 // through these functions and nowhere else, like publication/ does for the news side.
 import { sql } from "@aihot/backend/db";
-import { addDays, beijingMidnight } from "@aihot/contracts/time";
+import { addDays, beijingAt, beijingMidnight, BEIJING_TIMEZONE } from "@aihot/contracts/time";
 import { dailyCandles, intradayCandles } from "./candles.ts";
 import { keyLevels, type LevelSet } from "./levels.ts";
+import { PUSH_RULES, aggregateSignalPerformance, reviewBreakouts, type BreakoutReview } from "./rules.ts";
+import { upcomingEvents, type MacroEvent } from "./macro.ts";
+import { impactVerdict, type Impact, type ImpactVerdict } from "./impact.ts";
 import { stanceZh, type StanceWord } from "./stance.ts";
-import { symbolDef } from "./symbols.ts";
+import { SYMBOLS, symbolDef } from "./symbols.ts";
 
 export interface QuoteRow {
   symbol: string;
@@ -25,10 +28,14 @@ export interface QuoteRow {
   delayed: boolean;
 }
 
+/** The latest stored quote of every followed symbol, in the site's order (metals, domestic, drivers, then the equities). */
 export async function latestQuotes(): Promise<QuoteRow[]> {
-  const rows = await sql<Record<string, unknown>[]>`
-    SELECT * FROM market_quotes ORDER BY symbol`;
-  return rows.map((r) => {
+  const rows = await sql<Record<string, unknown>[]>`SELECT * FROM market_quotes`;
+  const rank = (symbol: string) => {
+    const at = SYMBOLS.findIndex((s) => s.key === symbol);
+    return at === -1 ? SYMBOLS.length : at;
+  };
+  return rows.sort((a, b) => rank(String(a.symbol)) - rank(String(b.symbol))).map((r) => {
     const def = symbolDef(String(r.symbol));
     return {
       symbol: String(r.symbol),
@@ -133,6 +140,79 @@ export async function storedDaySnapshot(symbol: string, day: string): Promise<{ 
   return row ?? null;
 }
 
+// ── The daily report's market block ───────────────────────────────────────────────────────
+
+export interface DayBarRow {
+  /** The bar's trading day (YYYY-MM-DD, Beijing). */
+  day: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  /** The close against the bar before it, in percent; null when that bar is not stored. */
+  changePercent: number | null;
+}
+
+/** The last daily bar closed before the Beijing day `day`: what a report published that morning reviews. */
+export async function lastClosedBar(symbol: string, day: string): Promise<DayBarRow | null> {
+  const rows = await sql<{ day: string; open: number; high: number; low: number; close: number }[]>`
+    SELECT to_char(ts AT TIME ZONE ${BEIJING_TIMEZONE}, 'YYYY-MM-DD') AS day, open, high, low, close FROM market_candles
+    WHERE symbol = ${symbol} AND bar = '1d' AND ts < ${beijingMidnight(day)}::timestamptz
+    ORDER BY ts DESC LIMIT 2`;
+  const [bar, before] = rows;
+  if (!bar) return null;
+  return { ...bar, changePercent: before ? ((bar.close / before.close) - 1) * 100 : null };
+}
+
+export interface DayReport {
+  date: string;
+  /** The day before's bars, London gold and SHFE gold. */
+  bars: Array<{ symbol: string; name: string; unit: string; digits: number } & DayBarRow>;
+  /** The day before's signals worth a push, in the order they fired. */
+  advisories: AdvisoryRow[];
+  /** The day before's selected news counted by its classified direction for gold. */
+  drivers: { bullish: number; bearish: number; neutral: number };
+  /** The day's own levels and stance, as the morning paper sets them. */
+  snapshot: Awaited<ReturnType<typeof storedDaySnapshot>>;
+  stance: Awaited<ReturnType<typeof storedDayStance>>;
+  /** The macro events that had not happened when the paper came out (08:00, when the daily is set). */
+  events: MacroEvent[];
+}
+
+const REPORT_BARS = ["XAUUSD", "AU0"] as const;
+
+/** Everything the market block on the daily report of `date` shows. */
+export async function dayReport(date: string): Promise<DayReport> {
+  const previous = addDays(date, -1);
+  const start = beijingMidnight(previous);
+  const end = beijingMidnight(date);
+  const [bars, signals, [drivers], snapshot, stance] = await Promise.all([
+    Promise.all(REPORT_BARS.map(async (symbol) => {
+      const def = symbolDef(symbol)!;
+      return { symbol, name: def.name, unit: def.unit, digits: def.digits, bar: await lastClosedBar(symbol, date) };
+    })),
+    advisoriesForDay("XAUUSD", previous),
+    sql<{ bullish: number; bearish: number; neutral: number }[]>`
+      SELECT count(*) FILTER (WHERE m.direction = 'bullish')::int AS bullish,
+             count(*) FILTER (WHERE m.direction = 'bearish')::int AS bearish,
+             count(*) FILTER (WHERE m.direction = 'neutral')::int AS neutral
+      FROM market_sentiment m JOIN publications p ON p.article_id = m.article_id
+      WHERE p.selected AND p.visibility = 'public'
+        AND p.published_at >= ${start}::timestamptz AND p.published_at < ${end}::timestamptz`,
+    storedDaySnapshot("XAUUSD", date),
+    storedDayStance("XAUUSD", date),
+  ]);
+  return {
+    date,
+    bars: bars.flatMap(({ symbol, name, unit, digits, bar }) => (bar ? [{ symbol, name, unit, digits, ...bar }] : [])),
+    advisories: signals.filter((a) => a.strength >= 2 && PUSH_RULES.has(a.rule)).slice(0, 8),
+    drivers: drivers ?? { bullish: 0, bearish: 0, neutral: 0 },
+    snapshot,
+    stance,
+    events: upcomingEvents(beijingAt(date, "08:00")),
+  };
+}
+
 /** The stance stored for one day, or null. */
 export async function storedDayStance(symbol: string, day: string): Promise<Record<string, unknown> | null> {
   const [row] = await sql<Record<string, unknown>[]>`
@@ -149,14 +229,17 @@ export interface StanceRow {
   technical: number;
   sentiment: number;
   reasons: string[];
+  /** When this reading was taken: the stance follows the tape through the day. */
+  asOf: string | null;
 }
 
 export async function latestStance(symbol: string): Promise<StanceRow | null> {
-  const [row] = await sql<{ symbol: string; day: string; stance: StanceWord; technical: number; sentiment: number; reasons: string[] }[]>`
-    SELECT symbol, to_char(day, 'YYYY-MM-DD') AS day, stance, technical, sentiment, reasons
+  const [row] = await sql<{ symbol: string; day: string; stance: StanceWord; technical: number; sentiment: number; reasons: string[]; as_of: Date | null }[]>`
+    SELECT symbol, to_char(day, 'YYYY-MM-DD') AS day, stance, technical, sentiment, reasons, created_at AS as_of
     FROM market_stance WHERE symbol = ${symbol} ORDER BY day DESC LIMIT 1`;
   if (!row) return null;
-  return { ...row, stanceLabel: stanceZh(row.stance) };
+  const { as_of, ...rest } = row;
+  return { ...rest, asOf: as_of ? as_of.toISOString() : null, stanceLabel: stanceZh(row.stance) };
 }
 
 // ── Today's drivers: what the selected news says, per the sentiment classifier ──────────
@@ -207,19 +290,64 @@ export interface SignalPerformanceRow {
   rate: number | null;
 }
 
-/** 命中率复盘：窗口内已触发满 3 个交易日的突破/跌破信号，第三日收盘仍在方向一侧算站住。 */
-export async function signalPerformance(days = 30): Promise<{ windowDays: number; rules: SignalPerformanceRow[] }> {
+/**
+ * 命中率复盘：窗口内已触发满 3 个交易日的突破/跌破信号，第三日收盘仍在方向一侧算站住；外加对
+ * 突破规则本身的走查（每一天的关键位只由此前的日线算出），规则自己积累样本之前它先说话。
+ */
+export async function signalPerformance(days = 30): Promise<{ windowDays: number; rules: SignalPerformanceRow[]; review: BreakoutReview }> {
   const signals = await sql<{ rule: string; direction: "up" | "down"; level: number | null; occurred_at: Date }[]>`
     SELECT rule, direction, level, occurred_at FROM market_advisories
     WHERE rule IN ('breakout', 'breakdown') AND occurred_at > now() - make_interval(days => ${days})
     ORDER BY occurred_at`;
-  const bars = await dailyCandles("XAUUSD", 60);
-  const { aggregateSignalPerformance } = await import("./rules.ts");
+  const [bars, history] = await Promise.all([dailyCandles("XAUUSD", 60), dailyCandles("XAUUSD", 2000)]);
   const rules = aggregateSignalPerformance(
     signals.map((s) => ({ rule: s.rule, direction: s.direction, level: s.level, occurredAt: s.occurred_at.toISOString() })),
     bars.map((b) => ({ ts: b.ts, close: b.close })),
   );
-  return { windowDays: days, rules };
+  const review = reviewBreakouts(history, symbolDef("XAUUSD")?.roundStep ?? null);
+  return { windowDays: days, rules, review };
+}
+
+// ── One report's gold impact: the classified direction and what the price did after it ─────────
+
+export type { Impact, ImpactVerdict } from "./impact.ts";
+
+export interface ArticleImpactRow {
+  articleId: string;
+  title: string;
+  direction: "bullish" | "bearish" | "neutral";
+  confidence: number;
+  drivers: string[];
+  publishedAt: string | null;
+  impact: Impact | null;
+  verdict: ImpactVerdict;
+}
+
+/** What the market module knows about one selected report: its direction, drivers and measured impact. */
+export async function articleImpact(articleId: string): Promise<ArticleImpactRow | null> {
+  const [row] = await sql<{ article_id: string; title: string; direction: "bullish" | "bearish" | "neutral"; confidence: number; drivers: string[]; published_at: Date | null; impact: Impact | null }[]>`
+    SELECT p.article_id, p.title, m.direction, m.confidence, m.drivers, p.published_at, m.impact
+    FROM publications p JOIN market_sentiment m ON m.article_id = p.article_id
+    WHERE p.selected AND p.visibility = 'public' AND p.article_id = ${articleId}`;
+  if (!row) return null;
+  return {
+    articleId: row.article_id, title: row.title, direction: row.direction, confidence: Number(row.confidence),
+    drivers: Array.isArray(row.drivers) ? row.drivers : [],
+    publishedAt: row.published_at ? row.published_at.toISOString() : null,
+    impact: row.impact ?? null,
+    verdict: impactVerdict(row.direction, row.impact ?? null),
+  };
+}
+
+/** The marks the module puts on feed cards (ServerModule.cardMarks): direction, confidence, drivers. */
+export async function sentimentMarks(articleIds: readonly string[]): Promise<Record<string, { direction: "bullish" | "bearish" | "neutral"; confidence: number; drivers: string[] }>> {
+  const ids = [...new Set(articleIds)];
+  if (!ids.length) return {};
+  const rows = await sql<{ article_id: string; direction: "bullish" | "bearish" | "neutral"; confidence: number; drivers: string[] }[]>`
+    SELECT p.article_id, m.direction, m.confidence, m.drivers
+    FROM publications p JOIN market_sentiment m ON m.article_id = p.article_id
+    WHERE p.selected AND p.visibility = 'public' AND p.article_id = ANY(${ids}::text[])`;
+  return Object.fromEntries(rows.map((r) => [r.article_id, { direction: r.direction, confidence: Number(r.confidence), drivers: Array.isArray(r.drivers) ? r.drivers : [] }]));
 }
 
 

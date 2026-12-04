@@ -4,7 +4,7 @@
 import { useLoaderData } from "react-router";
 import { useEffect, useState } from "react";
 import { SEO_TITLES, subjectAfter } from "@aihot/site";
-import { beijingStamp } from "@aihot/contracts/time";
+import { beijingStamp, beijingTime } from "@aihot/contracts/time";
 import { cachedPage, loadOr404, pageHeaders } from "@aihot/web/lib/api.server";
 import { pageReuse } from "@aihot/web/lib/page-reuse";
 import { pageMeta, breadcrumbLd } from "@aihot/web/lib/seo";
@@ -12,9 +12,10 @@ import type { Screen } from "@aihot/web/components/shell/screens";
 import { EmptyState } from "@aihot/web/components/ui/Page";
 import { Chart } from "./Chart";
 import { QuoteCards } from "./QuoteCards";
-import { Advisories } from "./Advisories";
+import { Advisories, type Performance } from "./Advisories";
 import { Drivers } from "./Drivers";
-import { Macro } from "./Macro";
+import { Macro, type MacroData } from "./Macro";
+import { Related } from "./Related";
 
 export const handle: Screen = { tab: "market", name: "行情" };
 export { pageHeaders as headers };
@@ -23,16 +24,17 @@ export const { clientLoader, shouldRevalidate } = pageReuse<typeof loader>();
 interface PageData {
   levels: {
     reference: number;
-    resistance: Array<{ price: number; kind: string }>;
-    support: Array<{ price: number; kind: string }>;
+    /** `near`: the round number beside a line the cluster is named by (a mean, a pivot). */
+    resistance: Array<{ price: number; kind: string; near?: number }>;
+    support: Array<{ price: number; kind: string; near?: number }>;
     pivot: number | null;
   } | null;
   metrics: Record<string, number | null> | null;
   day: string | null;
-  stance: { stance: string; stanceLabel: string; technical: number; sentiment: number; reasons: string[] } | null;
+  stance: { stance: string; stanceLabel: string; technical: number; sentiment: number; reasons: string[]; asOf: string | null } | null;
   advisories: Array<{ id: number; title: string; comment: string | null; body: string; occurredAt: string; strength: number }>;
-  macro: { updated: string | null; rates: Array<{ key: string; label: string; unit: string; latest: number; delta: number | null; note: string }>; cot: { key: string; label: string; unit: string; latest: number; delta: number | null; note: string } | null; nextEvents: Array<{ day: string; label: string; exact: boolean }> } | null;
-  performance: { windowDays: number; rules: Array<{ rule: string; total: number; success: number; fail: number; pending: number; rate: number | null }> } | null;
+  macro: MacroData | null;
+  performance: Performance | null;
   drivers: { bullish: number; bearish: number; neutral: number; items: Array<{ articleId: string; title: string; direction: "bullish" | "bearish" | "neutral"; drivers: string[]; classifiedAt: string }> } | null;
 }
 
@@ -65,9 +67,13 @@ export function meta({ loaderData }: { loaderData?: PageData }) {
 const CHART_SYMBOLS = [
   { key: "XAUUSD", label: "伦敦金现" },
   { key: "GC", label: "COMEX 期金" },
+  { key: "XAGUSD", label: "伦敦银现" },
   { key: "AU0", label: "沪金主连" },
   { key: "AU9999", label: "黄金9999" },
 ] as const;
+
+/** A level's name, with the round number beside it when the line and the number sit together. */
+const levelKind = (l: { kind: string; near?: number }) => (l.near != null ? `${l.kind}（近 ${l.near} 关口）` : l.kind);
 
 export default function MarketPage() {
   const data = useLoaderData() as PageData;
@@ -92,7 +98,7 @@ export default function MarketPage() {
     <div className="mx-auto w-full max-w-[1100px] px-4 pb-16 pt-5 lg:px-6">
       <header className="mb-5">
         <h1 className="text-[22px] font-bold text-ink">黄金行情</h1>
-        <p className="mt-1 text-[13.5px] text-ink-3">伦敦金现、COMEX 期金、国内金价与驱动品种的实时报价；关键位与信号由规则自动计算。</p>
+        <p className="mt-1 text-[13.5px] text-ink-3">伦敦金现、COMEX 期金、伦敦银现、国内金价与驱动品种的实时报价；关键位与信号由规则自动计算。</p>
       </header>
 
       <QuoteCards />
@@ -111,7 +117,9 @@ export default function MarketPage() {
         ))}
       </div>
 
-      <div className="mt-4 grid gap-4 @[760px]:grid-cols-[1.2fr_1fr]">
+      {/* Tracks that may shrink to nothing: the chart's SVG carries a pixel width, and a track with an
+          automatic minimum would keep it after the viewport got narrower (a phone turned upright). */}
+      <div className="mt-4 grid grid-cols-[minmax(0,1fr)] gap-4 @[760px]:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
         <Chart symbol={symbol} />
 
         <section className="card p-4">
@@ -119,8 +127,8 @@ export default function MarketPage() {
           {levels ? (
             <div className="space-y-2 text-[13.5px]">
               {levels.resistance.slice().reverse().map((l) => (
-                <p key={`r${l.price}`} className="flex justify-between border-b border-line-soft pb-1.5">
-                  <span className="text-ink-3">{l.kind}</span>
+                <p key={`r${l.price}`} className="flex justify-between gap-3 border-b border-line-soft pb-1.5">
+                  <span className="text-ink-3">{levelKind(l)}</span>
                   <span className="tabular-nums text-ink">{Number(l.price).toFixed(2)}</span>
                 </p>
               ))}
@@ -129,8 +137,8 @@ export default function MarketPage() {
                 <span className="tabular-nums font-semibold text-ink">{Number(levels.reference).toFixed(2)}</span>
               </p>
               {levels.support.map((l) => (
-                <p key={`s${l.price}`} className="flex justify-between border-b border-line-soft pb-1.5">
-                  <span className="text-ink-3">{l.kind}</span>
+                <p key={`s${l.price}`} className="flex justify-between gap-3 border-b border-line-soft pb-1.5">
+                  <span className="text-ink-3">{levelKind(l)}</span>
                   <span className="tabular-nums text-ink">{Number(l.price).toFixed(2)}</span>
                 </p>
               ))}
@@ -148,7 +156,7 @@ export default function MarketPage() {
       </div>
 
       <section className="card mt-4 p-4">
-        <h2 className="mb-2 text-[15px] font-semibold text-ink">综合倾向 {data.stance ? <span className="text-[12px] font-normal text-ink-4">{data.day}</span> : null}</h2>
+        <h2 className="mb-2 text-[15px] font-semibold text-ink">综合倾向 {data.stance ? <span className="text-[12px] font-normal text-ink-4">{data.stance.asOf ? `截至 ${beijingTime(data.stance.asOf)}` : data.day}</span> : null}</h2>
         {data.stance ? (
           <div>
             <p className="text-[15px] font-semibold text-accent">{stanceLabel}</p>
@@ -163,6 +171,8 @@ export default function MarketPage() {
       <Drivers data={data.drivers} />
 
       <Macro data={data.macro} />
+
+      <Related data={data.macro} />
 
       <Advisories items={data.advisories} performance={data.performance} />
 

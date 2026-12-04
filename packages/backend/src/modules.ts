@@ -237,6 +237,11 @@ export interface ServerModule {
   sourceUses?: Record<string, SourceUse>;
   /** Lines of the Monday source-health report (operations/reports.ts), after the source counts. */
   sourceHealth?: (now: number) => Promise<string[]>;
+  /**
+   * Its marks on feed cards (features/feed/FeedItem.tsx), by article id: a module's own reading of an
+   * article, for the ids it has one. Publication reads them with each page of cards.
+   */
+  cardMarks?: (articleIds: readonly string[]) => Promise<Record<string, unknown>>;
   /** Its pages that names in the site's own text link to, such as a model's page by the model's name (publication/mentions.ts). */
   mentions?: () => Promise<MentionTarget[]>;
   /** Job queues of its own (jobs/queue.ts). */
@@ -393,4 +398,19 @@ export async function emit<K extends Exclude<keyof EngineHooks, "requestAnswered
     const handler = m.on?.[hook] as ((...a: Parameters<EngineHooks[K]>) => Promise<void>) | undefined;
     if (handler) await handler(...args);
   }
+}
+
+/** Every installed module's card marks for these articles: by article id, then module name. */
+export async function cardMarksFor(articleIds: readonly string[]): Promise<Record<string, Record<string, unknown>>> {
+  const out: Record<string, Record<string, unknown>> = {};
+  const ids = [...new Set(articleIds)];
+  if (!ids.length) return out;
+  for (const m of installed) {
+    if (!m.cardMarks) continue;
+    const marks = await m.cardMarks(ids);
+    for (const [id, mark] of Object.entries(marks)) {
+      if (mark !== null && mark !== undefined) (out[id] ??= {})[m.name] = mark;
+    }
+  }
+  return out;
 }

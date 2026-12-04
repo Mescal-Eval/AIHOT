@@ -1,44 +1,92 @@
 // The evaluate task (every few minutes): run the rules on the gold symbols against the latest
-// quotes, store what fires (deduplicated per rule+level+direction), let the model comment on the
-// strong ones, and hand each to the content push (Feishu/DingTalk) with its own subject kind.
+// quotes, store what fires, let the model comment on the strong ones, and hand each to the content
+// push (Feishu/DingTalk) with its own subject kind. A rule read off stored data (a daily bar, a
+// macro data point) is the same news all day and fires once per data point; a live-price condition
+// fires again only after the tape went back to rest. London spot and COMEX futures move together:
+// futures carry no context-only signals, and the second of one event on the two is listed, not pushed.
 import { sql } from "@aihot/backend/db";
+import { beijingDate } from "@aihot/contracts/time";
 import { deliverContent } from "@aihot/backend/notify/deliver";
-import { dailyCandles } from "./candles.ts";
+import { dailyCandles, intradayCandles } from "./candles.ts";
 import { recentHeadlines, writeComment } from "./commentary.ts";
+import { storeStance } from "./daily.ts";
 import { keyLevels, type LevelSet } from "./levels.ts";
+import { atr } from "./indicators.ts";
 import { recentSentiment } from "./sentiment.ts";
 import { stanceZh, buildStance } from "./stance.ts";
-import { runRules, runMacroRules, PUSH_RULES, type Advisory } from "./rules.ts";
+import { runRules, runMacroRules, reArmedSince, bigMoveThreshold, PUSH_RULES, type Advisory } from "./rules.ts";
 import { computePremium } from "./macro.ts";
 import { symbolDef } from "./symbols.ts";
 
 const EVAL_SYMBOLS = ["XAUUSD", "GC"] as const;
 
-const hours = (n: number) => n * 3_600_000;
+/** How long a live-price rule stays quiet after it fired for one condition (rule, direction, level). */
+const LIVE_COOLDOWN_MS = 60 * 60_000;
+/** The tape read for the re-arm check, in 5-minute bars; a week is the most that is ever read. */
+const TAPE_MAX_BARS = 7 * 288;
 
-/** The same rule on the same symbol keeps quiet for this long after it fired. */
-const COOLDOWN_MS: Record<string, number> = {
-  near_level: hours(6),
-  vol_spike: hours(12),
-  big_move: hours(4),
-  dxy_divergence: hours(8),
-  shfe_premium: hours(12),
-};
+/** How long after one gold symbol reported an event its twin on the other counts as the same news. */
+const TWIN_WINDOW_MS = 30 * 60_000;
 
-async function cooled(symbol: string, rule: string, now: Date): Promise<boolean> {
-  const cooldown = COOLDOWN_MS[rule] ?? hours(1);
-  const [row] = await sql<{ n: number }[]>`
-    SELECT count(*) AS n FROM market_advisories
-    WHERE symbol = ${symbol} AND rule = ${rule} AND occurred_at > ${new Date(now.getTime() - cooldown)}`;
-  return (row?.n ?? 0) === 0;
+/**
+ * Whether `symbol` already reported the same event (rule, direction, variant) inside the twin
+ * window. London spot and COMEX futures move together: the second of the pair is listed, not pushed.
+ */
+export async function twinFired(symbol: string, a: Pick<Advisory, "rule" | "direction" | "variant">, now: Date): Promise<boolean> {
+  const [row] = await sql`
+    SELECT 1 FROM market_advisories
+    WHERE symbol = ${symbol} AND rule = ${a.rule} AND direction = ${a.direction}
+      AND payload->>'variant' IS NOT DISTINCT FROM ${a.variant ?? null}
+      AND occurred_at > ${new Date(now.getTime() - TWIN_WINDOW_MS)} AND occurred_at <= ${now}
+    LIMIT 1`;
+  return Boolean(row);
 }
 
-async function saveAdvisory(symbol: string, a: Advisory, comment: string | null, now: Date): Promise<number | null> {
-  const dedupe = `${symbol}:${a.rule}:${a.direction}:${a.level !== null ? a.level.toFixed(0) : "x"}:${now.toISOString().slice(0, 13)}`;
+/** When this exact condition last fired, if ever. */
+async function lastFired(symbol: string, a: Advisory): Promise<Date | null> {
+  const [row] = await sql<{ occurred_at: Date }[]>`
+    SELECT occurred_at FROM market_advisories
+    WHERE symbol = ${symbol} AND rule = ${a.rule} AND direction = ${a.direction}
+      AND level IS NOT DISTINCT FROM ${a.level}
+      AND payload->>'variant' IS NOT DISTINCT FROM ${a.variant ?? null}
+    ORDER BY occurred_at DESC LIMIT 1`;
+  return row?.occurred_at ?? null;
+}
+
+/** The tape a resting test reads: today's open, the previous close, ATR, and what a big day is lately. */
+interface Tape {
+  open: number | null;
+  previousClose: number | null;
+  atr: number | null;
+  bigDay: number;
+}
+
+/**
+ * What "back at rest" means for a live-price condition, as a predicate on a 5-minute close: inside
+ * the broken level again, or the move shrunk to half its trigger. null = no resting test applies.
+ */
+function atRest(a: Advisory, tape: Tape): ((close: number) => boolean) | null {
+  switch (a.rule) {
+    case "breakout":
+    case "breakdown":
+    case "boll_break":
+      return a.level === null ? null : a.direction === "up" ? (c) => c < a.level! : (c) => c > a.level!;
+    case "big_move":
+      if (a.variant === "from_open") {
+        return tape.open === null || tape.atr === null ? null : (c) => Math.abs(c - tape.open!) < tape.atr! * 0.4;
+      }
+      return tape.previousClose ? (c) => Math.abs(c / tape.previousClose! - 1) < tape.bigDay / 200 : null;
+    default:
+      return null;
+  }
+}
+
+async function saveAdvisory(symbol: string, a: Advisory, comment: string | null, commentSource: "model" | "template" | null, dedupe: string, now: Date): Promise<number | null> {
+  const payload = { ...(a.variant ? { variant: a.variant } : {}), ...(commentSource ? { commentSource } : {}) };
   const [row] = await sql<{ id: number }[]>`
     INSERT INTO market_advisories (symbol, rule, direction, strength, price, level, title, body, comment, payload, dedupe_key, occurred_at)
     VALUES (${symbol}, ${a.rule}, ${a.direction}, ${a.strength}, ${a.price}, ${a.level}, ${a.title}, ${a.body}, ${comment},
-            ${sql.json({})}, ${dedupe}, ${now})
+            ${sql.json(payload)}, ${dedupe}, ${now})
     ON CONFLICT (dedupe_key) DO NOTHING RETURNING id`;
   return row?.id ?? null;
 }
@@ -74,6 +122,7 @@ export async function evaluate(now = new Date()): Promise<EvaluateResult> {
   const fired: EvaluateResult["fired"] = [];
   const sentiment = await recentSentiment(72);
   const headlines = await recentHeadlines(5);
+  const today = beijingDate(now.toISOString());
   for (const symbol of EVAL_SYMBOLS) {
     const def = symbolDef(symbol);
     if (!def) continue;
@@ -81,7 +130,7 @@ export async function evaluate(now = new Date()): Promise<EvaluateResult> {
       SELECT price, open, previous_close, change_percent, delayed FROM market_quotes WHERE symbol = ${symbol}`;
     if (!quoteRow) continue;
     const bars = await dailyCandles(symbol);
-    const levels = keyLevels(symbol, now.toISOString().slice(0, 10), bars, def.roundStep);
+    const levels = keyLevels(symbol, today, bars, def.roundStep);
     if (!levels) continue;
 
     // The rules read the live quote against yesterday's levels/indicators.
@@ -91,33 +140,54 @@ export async function evaluate(now = new Date()): Promise<EvaluateResult> {
     const prevSnapshot = await previousIndicators(symbol);
     const advisories = [
       ...runRules({
-        symbol, quote: { symbol, price: quoteRow.price, open: quoteRow.open, high: null, low: null, previousClose: quoteRow.previous_close, quoteAt: now, sourceName: "db" },
+        symbol, symbolName: def.name, quote: { symbol, price: quoteRow.price, open: quoteRow.open, high: null, low: null, previousClose: quoteRow.previous_close, quoteAt: now, sourceName: "db" },
         bars, levels, roundStep: def.roundStep, previous: prevSnapshot,
         dxy: dxyRow ? { changePercent: dxyRow.change_percent } : null,
       }),
       // Gold-specific macro signals run once per cycle, attached to the gold spot symbol only.
-      ...(symbol === "XAUUSD" ? runMacroRules({ ...(await macroRuleInput(quoteRow.price)), premiumPercent: await shfePremiumPercent() }) : []),
+      ...(symbol === "XAUUSD" ? runMacroRules({ ...(await macroRuleInput(quoteRow.price)), premiumPercent: await shfePremiumPercent(), today }) : []),
     ];
+    // The stance follows the tape through the day (the 07:00 job stores the day's first reading).
+    const stanceResult = buildStance(symbol, today, bars, levels, sentiment, now);
+    const tape: Tape = { open: quoteRow.open, previousClose: quoteRow.previous_close, atr: atr(bars, 14), bigDay: bigMoveThreshold(bars.map((b) => b.close)) };
     for (const a of advisories) {
-      if (!(await cooled(symbol, a.rule, now))) continue;
-      const stanceResult = buildStance(symbol, now.toISOString().slice(0, 10), bars, levels, sentiment, now);
+      // COMEX follows London spot tick for tick: signals that are only context are listed once, on the spot.
+      if (symbol !== "XAUUSD" && a.strength < 2) continue;
+      let dedupe: string;
+      if (a.key !== null) {
+        dedupe = `${symbol}:${a.key}`;
+      } else {
+        const last = await lastFired(symbol, a);
+        if (last && last.getTime() > now.getTime() - LIVE_COOLDOWN_MS) continue;
+        if (last) {
+          const barsSince = Math.min(TAPE_MAX_BARS, Math.ceil((now.getTime() - last.getTime()) / 300_000) + 12);
+          const rest = atRest(a, tape);
+          if (rest && !(await reArmedSince(last, await intradayCandles(symbol, "5m", barsSince), rest))) continue;
+        }
+        dedupe = `${symbol}:${a.rule}:${a.direction}:${a.level !== null ? a.level.toFixed(0) : "x"}:${now.toISOString().slice(0, 13)}`;
+      }
+      // One event on both metals is one piece of news: whichever reported it first is commented and pushed.
+      const twin = await twinFired(symbol === "XAUUSD" ? "GC" : "XAUUSD", a, now);
       let comment: string | null = null;
-      if (a.strength >= 2) {
-        comment = await writeComment({
-          symbol, symbolName: def.name, unit: def.unit,
+      let commentSource: "model" | "template" | null = null;
+      if (a.strength >= 2 && !twin) {
+        const written = await writeComment({
+          symbol, symbolName: def.name, unit: def.unit, rule: a.rule, level: a.level,
           advisoryTitle: a.title, advisoryBody: a.body, direction: a.direction,
           price: quoteRow.price, changePercent: quoteRow.change_percent,
           resistance: levels.resistance, support: levels.support,
           stance: stanceResult ? { word: stanceZh(stanceResult.stance), reasons: stanceResult.reasons } : null,
           recentNews: headlines,
         });
+        comment = written.text;
+        commentSource = written.source;
       }
-      const id = await saveAdvisory(symbol, a, comment, now);
+      const id = await saveAdvisory(symbol, a, comment, commentSource, dedupe, now);
       if (id === null) continue;
       let pushed = false;
       // Push discipline: only the rules on the whitelist are worth a ping (see PUSH_RULES); the
       // rest live on the page's signal list as context.
-      if (a.strength >= 2 && PUSH_RULES.has(a.rule)) {
+      if (a.strength >= 2 && !twin && PUSH_RULES.has(a.rule)) {
         const results = await deliverContent({
           subjectKind: "market_advisory",
           subjectId: `market:${id}`,
@@ -130,6 +200,7 @@ export async function evaluate(now = new Date()): Promise<EvaluateResult> {
       }
       fired.push({ symbol, rule: a.rule, strength: a.strength, pushed });
     }
+    if (symbol === "XAUUSD" && stanceResult) await storeStance(stanceResult);
   }
   return { fired };
 }

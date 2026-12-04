@@ -4,7 +4,7 @@
 // "date,open,close,high,low,volume", Beijing time.
 import { DEFAULT_UA, guardedFetch, requireOk } from "@aihot/backend/lib/http-fetch";
 import { beijingAt } from "@aihot/contracts/time";
-import { BAR_KLT, SYMBOLS, symbolDef, type CandleBar } from "../symbols.ts";
+import { BAR_KLT, FAST_SYMBOLS, symbolDef, type CandleBar } from "../symbols.ts";
 import type { Candle, Quote } from "./types.ts";
 
 const HEADERS = { "user-agent": DEFAULT_UA };
@@ -35,9 +35,9 @@ export function quoteFromEastData(def: { key: string; name: string }, data: East
   };
 }
 
-/** Fetches every symbol with an eastSecid in parallel (one request each). */
-export async function fetchEastQuotes(): Promise<Quote[]> {
-  const results = await Promise.allSettled(SYMBOLS.filter((s) => s.eastSecid).map(async (s): Promise<Quote | null> => {
+/** Fetches the given symbols in parallel, one request each (default: the fast group, minus the equities). */
+export async function fetchEastQuotes(defs: ReadonlyArray<{ key: string; name: string; eastSecid?: string }> = FAST_SYMBOLS): Promise<Quote[]> {
+  const results = await Promise.allSettled(defs.filter((s) => s.eastSecid).map(async (s): Promise<Quote | null> => {
     const res = requireOk(await guardedFetch(
       `https://push2.eastmoney.com/api/qt/stock/get?secid=${s.eastSecid}&fields=${QUOTE_FIELDS}`,
       { headers: HEADERS, timeoutMs: 10_000, route: "direct", maxBytes: 64 * 1024 },
@@ -58,6 +58,19 @@ export async function fetchEastQuote(symbol: string): Promise<Quote | null> {
   ), "east quote");
   const body = JSON.parse(res.text()) as { data?: EastQuote | null };
   return body.data ? quoteFromEastData(def, body.data) : null;
+}
+
+/** An ETF's shares outstanding (f84), for the daily flow snapshot; null when Eastmoney has none. */
+export async function fetchEastShares(symbol: string): Promise<number | null> {
+  const def = symbolDef(symbol);
+  if (!def?.eastSecid) return null;
+  const res = requireOk(await guardedFetch(
+    `https://push2.eastmoney.com/api/qt/stock/get?secid=${def.eastSecid}&fields=f57,f84`,
+    { headers: HEADERS, timeoutMs: 10_000, route: "direct", maxBytes: 16 * 1024 },
+  ), "east shares");
+  const body = JSON.parse(res.text()) as { data?: { f84?: number } | null };
+  const shares = body.data?.f84;
+  return shares !== undefined && Number.isFinite(shares) && shares > 0 ? shares : null;
 }
 
 /** The pure kline-row parser the fetcher shares (fixed-point scaled, Beijing wall-clock). Testable. */

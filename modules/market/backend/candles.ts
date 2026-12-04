@@ -1,7 +1,7 @@
 // K-line maintenance: fill 1m/5m gaps on their short schedule, keep daily history deep enough for
 // the indicators (≈2 years of 1d bars), and store only what Eastmoney answered (single source).
 import { sql } from "@aihot/backend/db";
-import { addDays, beijingDate, beijingMidnight } from "@aihot/contracts/time";
+import { addDays, beijingDate, beijingMidnight, BEIJING_TIMEZONE } from "@aihot/contracts/time";
 import { fetchEastCandles } from "./providers/eastmoney.ts";
 import { CANDLE_SYMBOLS, type CandleBar } from "./symbols.ts";
 
@@ -84,7 +84,7 @@ export async function intradayCandles(symbol: string, bar: "1m" | "5m", limit: n
 /** The latest stored daily bar's day (YYYY-MM-DD, Beijing) per symbol; empty when none. */
 export async function latestDailyDays(): Promise<Record<string, string>> {
   const rows = await sql<{ symbol: string; day: string }[]>`
-    SELECT symbol, to_char(ts AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD') AS day FROM market_candles
+    SELECT symbol, to_char(ts AT TIME ZONE ${BEIJING_TIMEZONE}, 'YYYY-MM-DD') AS day FROM market_candles
     WHERE bar = '1d' AND ts IN (SELECT max(ts) FROM market_candles WHERE bar = '1d' GROUP BY symbol)`;
   return Object.fromEntries(rows.map((r) => [r.symbol, r.day]));
 }

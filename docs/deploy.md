@@ -62,11 +62,12 @@ MCP 默认接受 `SITE_URL` 的主机以及 `localhost`、`127.0.0.1`、`[::1]`�
 
 ### 更新
 
-**2026 年 12 月 1 日的站点改造（FinHOT → GoldHOT + 行情模块）**有 8 个数据库迁移（`0170`–`0177`，全部在 `modules/market/migrations/`），照下面的命令更新时 setup 会跑它们；都是新表，不动已有数据。这次改造是站点自己的改动，不是引擎同步。要注意的变化：
+**2026 年 12 月 1 日的站点改造（FinHOT → GoldHOT + 行情模块）**有 10 个数据库 migrations（`0170`–`0179`，全部在 `modules/market/migrations/`），照下面的命令更新时 setup 会跑它们；除 `0179` 给 `market_sentiment` 加一列 `impact`（可在线执行，不动已有数据）外都是新表。这次改造是站点自己的改动，不是引擎同步。要注意的变化：
 
 - **站点身份与分类体系整体更换**：站名 GoldHOT，主题 `黄金`；分类换成 `price / macro / reserves / demand / views / analysis`，旧的分类 key（`macro/metals/commodities/crypto/markets/analysis` 体系里除宏观和解读外的四个）不再出现在 URL、分类 RSS 和公开 API 里，`/topics` 的 slug 也换了一批；MCP 工具前缀 `finhot` → `goldhot`（公开接口版本升到 5.0.0）。已接入的 Agent 和订阅要按新地址重新配置。
-- **行情模块 `modules/market/`**：外盘黄金实时报价面板（首页报价条与 `/market` 页）、关键点位信号、综合倾向，以及公开接口 `/api/v1/market/*`、`/feed/market.xml` 和 MCP 工具 `goldhot_get_market`、`goldhot_get_market_advisories`。报价默认用免费源（新浪、东方财富）；选配付费源填 `MARKET_DATA_PROVIDER`（`goldapi` 或 `metalsdev`）和 `MARKET_DATA_API_KEY`，走回执与预算熔断（后台“付费请求上限”里给 `market-data` 设限额）。轮询与信号任务挂在 `COLLECT_ENABLED` 下；信号与短评的推送走既有内容群（`FEISHU_/DINGTALK_CONTENT_PUSH_ENABLED`）。关键点信号由规则自动计算，仅供参不构成投资建议（条款页已加相应说明，上线前请再确认 `site/pages/terms.md`）。
+- **行情模块 `modules/market/`**：外盘黄金实时报价面板（首页报价条与 `/market` 页，含伦敦银现的 K 线与关键位）、关键点位信号、综合倾向、金银比（近一年分位）、黄金 ETF 份额与黄金股、量化参考（实际利率、COT 仓位、沪金溢价、按北京时间标注的宏观事件日历）；日报页面带“行情与关键位”区块（昨日行情、昨日信号、今日关键位、接下来看什么），文章页带“金价影响”；公开接口 `/api/v1/market/*`（`/openapi-v1.json` 有完整说明）、`/feed/market.xml` 和 MCP 工具 `goldhot_get_market`、`goldhot_get_market_advisories`。报价默认用免费源（新浪、东方财富）；选配付费源填 `MARKET_DATA_PROVIDER`（`goldapi` 或 `metalsdev`）和 `MARKET_DATA_API_KEY`，走回执与预算熔断（后台“付费请求上限”里给 `market-data` 设限额）。轮询与信号任务挂在 `COLLECT_ENABLED` 下；黄金 ETF 与黄金股的报价只在 A 股、港股交易时段（工作日北京时间 09:15–16:10）每 5 分钟拉一次，份额每天 07:00 存一次快照（上线当天起逐日累积，没有历史回补）；金银比的近一年分位来自已存的日线。信号与短评的推送走既有内容群（`FEISHU_/DINGTALK_CONTENT_PUSH_ENABLED`）。关键点信号由规则自动计算，仅供参考、不构成投资建议（条款页已加相应说明，上线前请再确认 `site/pages/terms.md`）。
 - **出站代理（2026-12-02）**：`EGRESS_PROXY_URL` 在宿主机直跑时应填本机代理（如 `http://127.0.0.1:7897`）；`http://host.docker.internal:7897` 只对容器内进程有效，宿主机上会让所有非 .cn 信源的抓取 DNS 失败。海外源走代理、.cn 源自动直连。 BBC/FT 依赖该代理，大陆直连不通。
+- **信源变更（2026-12-04 追加）**：示范信源新增东方财富黄金频道（网页列表源）和 Yahoo Finance 的 COMEX 金、GLD 两个 RSS。`industry/sources.json` 里新增的条目由更新时跑的种子数据（`scripts/seed.ts`）插入，只插库里没有的 id，不改已有信源；不想跟的在后台“信源”页停用。
 - **信源变更（2026-12-02 追加）**：Investing.com 三个 RSS（黄金商品/大宗/财经新闻）在其站点侧对本站持续 403，已从示范信源移除；BBC 商业与 FT 首页在大陆网络无法直连，示范信源保留（海外部署可用），大陆部署建议在后台暂停。本地库的等价操作：在后台“信源”页停用这五个源。
 - **信源变更**：示范信源删掉 5 个加密货币源，新增华尔街见闻；`industry/sources.json` 里删掉的条目不会自动从库里删除，升级后在后台“信源”页手动停用它们。新增的官方信源（世界黄金协会、上金所等）如需跟进，在后台自行添加。
 - 主题页的旧 slug（如 `bitcoin`、`coinbase`）不再有页面；旧条目还在库里，按需在后台下线。
