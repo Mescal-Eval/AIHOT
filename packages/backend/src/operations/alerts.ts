@@ -27,6 +27,7 @@ import { upstreamFindings } from "../media/upstream.ts";
 import { serverModules } from "../modules.ts";
 import { awaitingRelease, providerAccessRefused } from "../providers/receipts.ts";
 import { SOURCE_PROBLEMS, sourceHealth } from "../sources/health.ts";
+import { dailyClosed } from "../reports/edition.ts";
 
 const REPEAT_MS: Record<Exclude<Level, "later">, number> = { now: 3600_000, today: 24 * 3600_000 };
 /**
@@ -493,7 +494,12 @@ async function dailyReportFindings(now: number, open: AlertState): Promise<Findi
   const overdue = [...dates].filter(date => now >= beijingAt(date, EDITION_TIMES.daily).getTime() + 2 * 3600_000).sort();
   if (!overdue.length) return [];
   const published = new Set((await sql<{ key: string }[]>`SELECT key FROM reports WHERE kind = 'daily' AND key IN ${sql(overdue)}`).map(r => r.key));
-  return overdue.filter(date => !published.has(date)).map(date => ({
+  const waiting: string[] = [];
+  for (const date of overdue.filter(date => !published.has(date))) {
+    // A window that is over and received nothing (the site was down): no run can write this edition, and there is nothing to look into.
+    if (!(await dailyClosed(date, new Date(now)))) waiting.push(date);
+  }
+  return waiting.map(date => ({
     key: `${DAILY_PREFIX}${date}`, level: "now",
     title: `${date} 的日报还没生成`, impact: `读者看不到 ${date} 的日报`,
     heals: "尚未补齐；需查看运行记录确认是否需要人工补做",
@@ -503,9 +509,11 @@ async function dailyReportFindings(now: number, open: AlertState): Promise<Findi
 }
 
 /**
- * Announced editions this round did not find, because generation is paused or they fell out of the scan
- * window. Only an edition that exists has recovered (checkAlerts says so); one still missing stays open
- * quietly within the window, and past it is closed with one message instead of being reminded about forever.
+ * Announced editions this round did not find, because generation is paused, they fell out of the scan
+ * window, or nothing arrived in their window. Only an edition that exists has recovered (checkAlerts says
+ * so); one still missing stays open quietly within the window, and past it is closed with one message
+ * instead of being reminded about forever. One nothing arrived for (dailyClosed) is closed that way at
+ * once: no run can write it.
  */
 async function settleDailies(open: AlertState, found: Set<string>, now: number): Promise<{ missing: Set<string>; sent: string[] }> {
   const missing = new Set<string>();
@@ -515,11 +523,14 @@ async function settleDailies(open: AlertState, found: Set<string>, now: number):
   const published = new Set((await sql<{ key: string }[]>`SELECT key FROM reports WHERE kind = 'daily' AND key IN ${sql(dates)}`).map((r) => r.key));
   for (const date of dates.filter((date) => !published.has(date))) {
     const key = `${DAILY_PREFIX}${date}`;
-    if (date >= dailyScanFrom(now)) {
+    const empty = await dailyClosed(date, new Date(now));
+    if (!empty && date >= dailyScanFrom(now)) {
       missing.add(key);
       continue;
     }
-    await sendAlert(`${date} 的日报没能补出，停止提醒`, [`读者看不到 ${date} 的日报；缺期从 ${beijingStamp(new Date(open[key]!.since))} 起，已超出七天的检查范围`]);
+    await sendAlert(`${date} 的日报没能补出，停止提醒`, [empty
+      ? `读者看不到 ${date} 的日报；这一期的时段里没有文章进来，补不出来`
+      : `读者看不到 ${date} 的日报；缺期从 ${beijingStamp(new Date(open[key]!.since))} 起，已超出七天的检查范围`]);
     sent.push(`${key}:expired`);
     delete open[key];
   }

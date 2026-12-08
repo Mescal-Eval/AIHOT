@@ -7,9 +7,10 @@
 // independent participants, first-hand), and the first one leads. Sections are the industry pack's
 // (industry/taxonomy.ts CATEGORIES). A thin issue's highlights are filled from the window's best reports it
 // left out (dailyPicks).
-import { addDays } from "@aihot/contracts/time";
+import { addDays, beijingAt } from "@aihot/contracts/time";
 import { SELECTION } from "@aihot/industry/selection";
 import { CATEGORIES } from "@aihot/industry/taxonomy";
+import { EDITION_TIMES } from "@aihot/site";
 import { sql } from "../db.ts";
 import { currentSignals } from "../events/hot.ts";
 import { pickRepresentative, representativePriority, REPRESENTATIVE_COLUMNS, type RepresentativeIdentity } from "../publication/representative.ts";
@@ -321,6 +322,21 @@ async function judgedReports(start: Date, end: Date): Promise<number> {
     SELECT count(*)::int AS n FROM publications p
     WHERE ${listedCondition(end)} AND p.score IS NOT NULL AND NOT p.backfill AND p.timeline_at >= ${start} AND p.timeline_at < ${end}`;
   return row!.n;
+}
+
+/**
+ * Whether the daily dated `date` has nothing to be made of, now or later: its window is over and not one
+ * article arrived in it (the site was down, or collection off). An issue carries the reports that arrived in
+ * its window, and a report that is not backfill is dated by that arrival (timeline_at = discovered_at), so
+ * once the window is over nothing can be added to it: a window nothing arrived in can never hold a judged
+ * report, and no later run can write the issue. A window still open is not closed: articles are still
+ * arriving in it.
+ */
+export async function dailyClosed(date: string, now = new Date()): Promise<boolean> {
+  const end = beijingAt(date, EDITION_TIMES.daily);
+  if (end > now) return false;
+  const [arrived] = await sql`SELECT 1 FROM articles WHERE discovered_at >= ${new Date(end.getTime() - 86400000)} AND discovered_at < ${end} LIMIT 1`;
+  return !arrived;
 }
 
 /**

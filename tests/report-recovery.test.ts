@@ -1,5 +1,6 @@
 // Failure cases: automatic runs rewrite published issues; report/receipt commits split; empty gaps
-// starve later daily/weekly/monthly issues or make a failed run look successful. All use a local model stub.
+// starve later daily/weekly/monthly issues or make a failed run look successful; a day nothing arrived
+// in is passed over instead of failing every run. All use a local model stub.
 import { editionAt, stub, tag } from "./setup.ts";
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
@@ -7,6 +8,7 @@ import { closeDb, sql } from "@aihot/backend/db";
 import { addDays } from "@aihot/contracts/time";
 import { stopBoss } from "@aihot/backend/jobs/queue";
 import { composeDaily, composeDueReports, composeWeekly, composeMonthly } from "@aihot/backend/reports/compose";
+import { dailyClosed } from "@aihot/backend/reports/edition";
 
 const T = tag();
 const SOURCE = `report-recovery-${T}`;
@@ -34,6 +36,13 @@ async function item(date: string) {
   await sql`INSERT INTO publications (article_id, title, source_id, channel, url, discovered_at, timeline_at, sort_at, eligible, selected, visible_after, visibility, score)
     VALUES (${id}, ${id}, ${SOURCE}, 'news', 'https://example.com/report', ${at}, ${at}, ${at}, true, true, ${at}, 'public', 90)`;
   return id;
+}
+/** A report that arrived in the window of the daily issue dated `date` and was never judged: its issue has something to wait for. */
+async function arrived(date: string) {
+  const id = `arrived-${tag()}`;
+  const at = editionAt("daily", date, -6 * 3600);
+  await sql`INSERT INTO articles (id, source_id, identity_key, url, title, discovered_at, timeline_at, processing_state)
+    VALUES (${id}, ${SOURCE}, ${id}, 'https://example.com/report', ${id}, ${at}, ${at}, 'failed')`;
 }
 const report = async (kind: string, key: string) => (await sql`SELECT content, revision, generated_at FROM reports WHERE kind = ${kind} AND key = ${key}`)[0];
 
@@ -90,15 +99,34 @@ test("report publication and its receipt commit together and recovery reuses the
 });
 
 test("empty older gaps cannot starve a later daily, weekly or monthly, and failures remain visible", async () => {
-  // An older issue carried an item; the days after it are empty. Weeklies and monthlies are compiled from dailies.
+  // An older issue carried an item. Of the days after it one received a report that was never judged, and the rest
+  // received nothing. Weeklies and monthlies are compiled from dailies.
   const early = await item("2024-01-23");
   await sql`INSERT INTO reports (kind, key, window_start, window_end, content, generated_at)
     VALUES ('daily', '2024-01-23', now(), now(), ${sql.json({ sections: [{ label: "行业动态", items: [{ itemId: early, title: early }] }] })}, now())`;
+  await arrived("2024-01-24");
   await item("2024-02-02");
-  await assert.rejects(composeDueReports(editionAt("daily", "2024-02-02", 3600)), /reports:/);
+  await assert.rejects(composeDueReports(editionAt("daily", "2024-02-02", 3600)), /daily:2024-01-24 failed/);
   for (const [kind, key] of [["daily", "2024-02-02"], ["weekly", "2024-W04"], ["monthly", "2024-01"]]) {
     assert.ok(await report(kind!, key!), `${kind} ${key} was recovered past the empty gaps`);
   }
+});
+
+test("a daily whose window received nothing is passed over as closed, not failed and not written as a quiet day", async () => {
+  // The site's first daily is Monday 2024-03-11. Nothing arrived on the 12th (the site was down); the 13th carries an item.
+  const first = await item("2024-03-11");
+  await sql`INSERT INTO reports (kind, key, window_start, window_end, content, generated_at)
+    VALUES ('daily', '2024-03-11', now(), now(), ${sql.json({ sections: [{ label: "行业动态", items: [{ itemId: first, title: first }] }] })}, now())`;
+  await item("2024-03-13");
+  const run = () => composeDueReports(editionAt("daily", "2024-03-13", 3600));
+  assert.equal(await dailyClosed("2099-01-01"), false, "a window still open is not closed, whatever arrived in it so far");
+  assert.deepEqual(await run(), { generated: ["daily:2024-03-13"], failed: [], closed: ["daily:2024-03-12"] });
+  assert.equal(await report("daily", "2024-03-12"), undefined, "a window that received nothing gets no issue, not even a quiet one");
+  // The check reads what is in the window now: a report that arrived there keeps the issue waiting, and judged it is written.
+  await arrived("2024-03-12");
+  await assert.rejects(run(), /daily:2024-03-12 failed/);
+  await item("2024-03-12");
+  assert.deepEqual(await run(), { generated: ["daily:2024-03-12"], failed: [], closed: [] });
 });
 
 test("a week or month that ended before the first daily is not due, so a site started mid-month runs clean", async () => {
@@ -106,8 +134,8 @@ test("a week or month that ended before the first daily is not due, so a site st
   const first = await item("2024-02-05");
   await sql`INSERT INTO reports (kind, key, window_start, window_end, content, generated_at)
     VALUES ('daily', '2024-02-05', now(), now(), ${sql.json({ sections: [{ label: "行业动态", items: [{ itemId: first, title: first }] }] })}, now())`;
-  const { generated, failed } = await composeDueReports(editionAt("daily", "2024-02-05", 3600));
-  assert.deepEqual([generated, failed], [[], []]);
+  const { generated, failed, closed } = await composeDueReports(editionAt("daily", "2024-02-05", 3600));
+  assert.deepEqual([generated, failed, closed], [[], [], []]);
   assert.equal(await report("weekly", "2024-W05"), undefined);
   assert.equal(await report("monthly", "2024-01"), undefined);
 });
@@ -116,16 +144,16 @@ test("a complete quiet week is skipped on later runs without using the issue lim
   await dailies("2024-01-29", "2024-03-04", ["2024-01-30", "2024-02-14", "2024-02-21", "2024-02-28"]);
   await composeDueReports(editionAt("weekly", "2024-02-05", 60));
   const next = await composeDueReports(editionAt("weekly", "2024-02-19", 60), 1);
-  assert.deepEqual(next, { generated: ["weekly:2024-W07"], failed: [] });
+  assert.deepEqual(next, { generated: ["weekly:2024-W07"], failed: [], closed: [] });
   const calls = provider.hits();
-  assert.deepEqual(await composeDueReports(editionAt("weekly", "2024-02-19", 1800)), { generated: [], failed: [] });
+  assert.deepEqual(await composeDueReports(editionAt("weekly", "2024-02-19", 1800)), { generated: [], failed: [], closed: [] });
   assert.equal(provider.hits(), calls, "retrying a quiet week makes no model request");
   const later = await composeDueReports(editionAt("weekly", "2024-03-04", 60));
-  assert.deepEqual(later, { generated: ["weekly:2024-W08", "weekly:2024-W09", "monthly:2024-02"], failed: [] });
+  assert.deepEqual(later, { generated: ["weekly:2024-W08", "weekly:2024-W09", "monthly:2024-02"], failed: [], closed: [] });
   assert.equal(await report("weekly", "2024-W06"), undefined, "a quiet period has no published issue");
 
   await daily("2024-02-08", await item("2024-02-08"));
-  assert.deepEqual(await composeDueReports(editionAt("weekly", "2024-03-04", 1800)), { generated: ["weekly:2024-W06"], failed: [] });
+  assert.deepEqual(await composeDueReports(editionAt("weekly", "2024-03-04", 1800)), { generated: ["weekly:2024-W06"], failed: [], closed: [] });
   assert.ok(await report("weekly", "2024-W06"), "a skipped period is reconsidered from the current dailies");
 });
 
@@ -134,12 +162,12 @@ test("a complete quiet month stays successful across retries and does not starve
   await composeMonthly("2024-01");
   const calls = provider.hits();
   for (const seconds of [60, 1800]) {
-    assert.deepEqual(await composeDueReports(editionAt("monthly", "2024-03-01", seconds), 1), { generated: [], failed: [] });
+    assert.deepEqual(await composeDueReports(editionAt("monthly", "2024-03-01", seconds), 1), { generated: [], failed: [], closed: [] });
   }
   assert.equal(await composeMonthly("2024-02"), null);
   assert.equal(await report("monthly", "2024-02"), undefined);
   assert.equal(provider.hits(), calls);
-  assert.deepEqual(await composeDueReports(editionAt("monthly", "2024-04-01", 60), 1), { generated: ["monthly:2024-03"], failed: [] });
+  assert.deepEqual(await composeDueReports(editionAt("monthly", "2024-04-01", 60), 1), { generated: ["monthly:2024-03"], failed: [], closed: [] });
 });
 
 for (const [kind, key, start, end, compose] of [
