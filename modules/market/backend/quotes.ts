@@ -1,9 +1,11 @@
 // Poll jobs: fetch one routed quote set and upsert it into market_quotes. The public API and the
-// pages read only this table — nothing fetches upstream from a request handler.
+// pages read only this table — nothing fetches upstream from a request handler. London spot's price
+// is also kept minute by minute in market_ticks: the tape reading (tape.ts) measures the last half
+// hour off it, so it does not wait on the K-line refresh.
 import { sql } from "@aihot/backend/db";
 import { beijingDate, beijingTime } from "@aihot/contracts/time";
 import { fetchEquityQuotes, fetchQuotes, type RoutedQuote } from "./providers/router.ts";
-import { EQUITY_SYMBOLS, SYMBOLS } from "./symbols.ts";
+import { EQUITY_SYMBOLS, SYMBOLS, TAPE_SYMBOL } from "./symbols.ts";
 
 export interface PollResult {
   symbols: number;
@@ -48,7 +50,13 @@ export async function storeQuotes(routed: RoutedQuote[], now = new Date()): Prom
         previous_close = EXCLUDED.previous_close, change_percent = EXCLUDED.change_percent,
         quote_at = EXCLUDED.quote_at, source_name = EXCLUDED.source_name, delayed = EXCLUDED.delayed, fetched_at = EXCLUDED.fetched_at
       WHERE market_quotes.quote_at <= EXCLUDED.quote_at`;
-    if (rows.count) stored++;
+    if (rows.count) {
+      stored++;
+      // A quote that moved the panel forward is a new price of the tape; a repeated one is not stored twice.
+      if (q.symbol === TAPE_SYMBOL) {
+        await sql`INSERT INTO market_ticks (symbol, ts, price) VALUES (${q.symbol}, ${q.quoteAt}, ${q.price}) ON CONFLICT DO NOTHING`;
+      }
+    }
   }
   return stored;
 }

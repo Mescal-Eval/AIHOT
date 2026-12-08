@@ -4522,8 +4522,8 @@
     },
     "/api/v1/market/stance": {
       "operationId": "marketStance",
-      "summary": "Get the rule-based stance on one symbol",
-      "description": "The day's stance (bullish, bearish or range) from the technical reading and the sentiment of the last three days' selected news, with the reasons behind it. On London spot it follows the tape through the day; other symbols keep the 07:00 reading.",
+      "summary": "Get the tape reading and the direction background of one symbol",
+      "description": "Two readings, kept apart. `tape` is what London spot did in the last half hour against its own norms (read every minute; null for other symbols and before the first reading). `stance` is the daily direction background (bullish, bearish or range): the technical reading of the daily bars and the sentiment of the last three days' selected news, with the reasons behind it. On London spot it follows the daily bar through the day; other symbols keep the 07:00 reading.",
       "parameters": [
         {
           "$ref": "#/components/parameters/ActorUserAgent"
@@ -4688,7 +4688,7 @@
     "/api/v1/market/daily/{date}": {
       "operationId": "marketDailyByDate",
       "summary": "Get the market block of one daily report",
-      "description": "What the daily report of an Asia/Shanghai calendar date sets beside its stories: the trading day before's bars (OHLC and change) for London spot and SHFE gold, that day's push-level signals and its selected news counted by direction, the date's own key levels and stance, and the macro events that had not happened when the paper came out (08:00). snapshot and stance are null, and the lists empty, when nothing is stored for that date.",
+      "description": "What the daily report of an Asia/Shanghai calendar date sets beside its stories: the trading day before's bars (OHLC and change) for London spot and SHFE gold, that day's push-level signals and its selected news counted by direction, the date's own key levels and direction background, and the macro events that had not happened when the paper came out (08:00). snapshot and stance are null, and the lists empty, when nothing is stored for that date.",
       "parameters": [
         {
           "$ref": "#/components/parameters/ActorUserAgent"
@@ -6797,7 +6797,7 @@
           },
           "rule": {
             "type": "string",
-            "description": "breakout, breakdown, big_move, ma_cross, near_level, rsi_overbought, rsi_oversold, vol_spike, real_yield_jump, cot_shift, shfe_premium, dxy_divergence, boll_break or macd_turn."
+            "description": "breakout, breakdown, big_move, ma_cross, near_level, rsi_overbought, rsi_oversold, vol_spike, real_yield_jump, cot_shift, shfe_premium, dxy_divergence, boll_break, macd_turn or jump (a half-hour move the tape's own reading called: backend/tape.ts)."
           },
           "direction": {
             "type": "string",
@@ -7451,6 +7451,74 @@
             "format": "date-time",
             "description": "When this reading was taken."
           }
+        },
+        "description": "The day's direction background: the trend the daily bars are in, read from the technical indicators and the sentiment of the last three days' selected news. Not what the last half hour did (that is MarketTape), and not a forecast."
+      },
+      "MarketTape": {
+        "type": "object",
+        "required": [
+          "symbol",
+          "state",
+          "stateLabel",
+          "move30",
+          "move60",
+          "z30",
+          "rvol",
+          "jumpAt",
+          "asOf"
+        ],
+        "properties": {
+          "symbol": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "calm",
+              "active",
+              "jump"
+            ],
+            "description": "calm: an ordinary half hour. active: its move is among the recent tape's top twentieth. jump: a move among the recent tape's top percentile of half-hour moves (never under 0.5%), or four spreads of its Beijing hour's norm, or three spreads with COMEX futures trading twice the hour's norm. It says what happened, not what comes next."
+          },
+          "stateLabel": {
+            "type": "string",
+            "description": "The state in the site's words; a jump names its direction."
+          },
+          "move30": {
+            "type": "number",
+            "description": "Percent over the last half hour, signed."
+          },
+          "move60": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Percent over the last hour; null when the bar an hour back is not stored."
+          },
+          "z30": {
+            "type": "number",
+            "description": "The half-hour move in spreads of its Beijing hour's norm."
+          },
+          "rvol": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "COMEX futures volume of the last complete half hour against the hour's median; null without futures volume."
+          },
+          "jumpAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the jump the reading is still on began."
+          },
+          "asOf": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When this reading was taken; it stays as it is while the metal is closed."
+          }
         }
       },
       "MarketDayBar": {
@@ -7666,7 +7734,8 @@
         "type": "object",
         "required": [
           "symbol",
-          "stance"
+          "stance",
+          "tape"
         ],
         "properties": {
           "symbol": {
@@ -7681,6 +7750,17 @@
                 "type": "null"
               }
             ]
+          },
+          "tape": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MarketTape"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What London spot did in the last half hour, read every minute; null for other symbols and before the first reading."
           }
         }
       },

@@ -221,6 +221,8 @@ export async function storedDayStance(symbol: string, day: string): Promise<Reco
   return row ?? null;
 }
 
+// The day's direction background as stored: the daily technical reading and the news sentiment,
+// with the reasons. What the last half hour did is the tape's own reading (TapeRow below).
 export interface StanceRow {
   symbol: string;
   day: string;
@@ -240,6 +242,48 @@ export async function latestStance(symbol: string): Promise<StanceRow | null> {
   if (!row) return null;
   const { as_of, ...rest } = row;
   return { ...rest, asOf: as_of ? as_of.toISOString() : null, stanceLabel: stanceZh(row.stance) };
+}
+
+export type TapeState = "calm" | "active" | "jump";
+
+/** The tape's latest reading: what the price did in the last half hour against its norms (backend/tape.ts). */
+export interface TapeRow {
+  symbol: string;
+  state: TapeState;
+  /** The state in the site's words; a jump names its direction. */
+  stateLabel: string;
+  /** Percent over the last half hour, signed. */
+  move30: number;
+  /** Percent over the last hour; null when the bar an hour back was not stored. */
+  move60: number | null;
+  /** The half-hour move in spreads of its Beijing hour's norm. */
+  z30: number;
+  /** Futures volume of the last complete half hour against the hour's median; null without futures volume. */
+  rvol: number | null;
+  /** When the jump the reading is still on began, if it is on one. */
+  jumpAt: string | null;
+  /** When this reading was taken; it stays as it is while the metal is closed or the quotes stopped. */
+  asOf: string;
+}
+
+const TAPE_STATE_ZH: Record<TapeState, string> = { calm: "平静", active: "波动放大", jump: "突发" };
+
+/** The latest stored tape reading of one symbol, or null before the first one. */
+export async function latestTape(symbol: string): Promise<TapeRow | null> {
+  const [row] = await sql<{ symbol: string; state: TapeState; move30: string; move60: string | null; z30: string; rvol: string | null; jump_at: Date | null; jump_direction: "up" | "down" | null; updated_at: Date }[]>`
+    SELECT symbol, state, move30, move60, z30, rvol, jump_at, jump_direction, updated_at FROM market_tape WHERE symbol = ${symbol}`;
+  if (!row) return null;
+  const { jump_at, updated_at, ...rest } = row;
+  return {
+    ...rest,
+    stateLabel: row.state === "jump" && row.jump_direction ? `突发${row.jump_direction === "up" ? "上涨" : "下跌"}` : TAPE_STATE_ZH[row.state],
+    move30: Number(row.move30),
+    move60: row.move60 === null ? null : Number(row.move60),
+    z30: Number(row.z30),
+    rvol: row.rvol === null ? null : Number(row.rvol),
+    jumpAt: jump_at ? jump_at.toISOString() : null,
+    asOf: updated_at.toISOString(),
+  };
 }
 
 // ── Today's drivers: what the selected news says, per the sentiment classifier ──────────

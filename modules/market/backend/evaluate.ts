@@ -4,13 +4,14 @@
 // macro data point) is the same news all day and fires once per data point; a live-price condition
 // fires again only after the tape went back to rest. London spot and COMEX futures move together:
 // futures carry no context-only signals, and the second of one event on the two is listed, not pushed.
+// The tape's own minute task (tape.ts) announces its jumps through the same announce().
 import { sql } from "@aihot/backend/db";
 import { beijingDate } from "@aihot/contracts/time";
 import { deliverContent } from "@aihot/backend/notify/deliver";
 import { dailyCandles, intradayCandles } from "./candles.ts";
 import { recentHeadlines, writeComment } from "./commentary.ts";
 import { storeStance } from "./daily.ts";
-import { keyLevels, type LevelSet } from "./levels.ts";
+import { keyLevels, type Level, type LevelSet } from "./levels.ts";
 import { atr } from "./indicators.ts";
 import { recentSentiment } from "./sentiment.ts";
 import { stanceZh, buildStance } from "./stance.ts";
@@ -120,6 +121,59 @@ function pushDingtalk(a: Advisory, symbolName: string, comment: string, strength
   };
 }
 
+/** What the model's comment on a fired advisory is written against. */
+export interface AdvisoryContext {
+  price: number;
+  changePercent: number | null;
+  resistance: Level[];
+  support: Level[];
+  /** The daily direction background, when one has been read. */
+  stance: { word: string; reasons: string[] } | null;
+  /** Recent selected headlines. Empty for a signal the news must not be tied to: a jump on the tape. */
+  headlines: string[];
+}
+
+/**
+ * Stores a fired advisory under its dedupe key — the row is claimed before anything is written for
+ * it, so a rule read off stored data is commented once, when it is new — then has the model comment
+ * on it when it is worth a push, and hands it to the content push. null when it is already stored.
+ */
+export async function announce(symbol: string, a: Advisory, dedupe: string, context: AdvisoryContext, now: Date): Promise<{ pushed: boolean } | null> {
+  const def = symbolDef(symbol);
+  const id = await saveAdvisory(symbol, a, dedupe, now);
+  if (id === null) return null;
+  // One event on both metals is one piece of news: whichever reported it first is commented and pushed.
+  const twin = await twinFired(symbol === "XAUUSD" ? "GC" : "XAUUSD", a, now);
+  let comment: string | null = null;
+  if (a.strength >= 2 && !twin) {
+    const written = await writeComment({
+      symbol, symbolName: def?.name ?? symbol, unit: def?.unit ?? "", rule: a.rule, level: a.level,
+      advisoryTitle: a.title, advisoryBody: a.body, direction: a.direction,
+      price: context.price, changePercent: context.changePercent,
+      resistance: context.resistance, support: context.support,
+      stance: context.stance,
+      recentNews: context.headlines,
+    });
+    comment = written.text;
+    await storeComment(id, comment, written.source);
+  }
+  let pushed = false;
+  // Push discipline: only the rules on the whitelist are worth a ping (see PUSH_RULES); the
+  // rest live on the page's signal list as context.
+  if (a.strength >= 2 && !twin && PUSH_RULES.has(a.rule)) {
+    const results = await deliverContent({
+      subjectKind: "market_advisory",
+      subjectId: `market:${id}`,
+      dedupeKey: `market-advisory-${id}`,
+      contentAt: now,
+      card: pushCard(a, def?.name ?? symbol, comment ?? a.body, a.strength),
+      dingtalk: pushDingtalk(a, def?.name ?? symbol, comment ?? a.body, a.strength),
+    });
+    pushed = results.some((r) => r.status === "sent");
+  }
+  return { pushed };
+}
+
 export interface EvaluateResult {
   fired: Array<{ symbol: string; rule: string; strength: number; pushed: boolean }>;
 }
@@ -153,7 +207,7 @@ export async function evaluate(now = new Date()): Promise<EvaluateResult> {
       // Gold-specific macro signals run once per cycle, attached to the gold spot symbol only.
       ...(symbol === "XAUUSD" ? runMacroRules({ ...(await macroRuleInput(quoteRow.price)), premiumPercent: await shfePremiumPercent(), today }) : []),
     ];
-    // The stance follows the tape through the day (the 07:00 job stores the day's first reading).
+    // The direction background follows the daily bar through the day (the 07:00 job stores the day's first reading).
     const stanceResult = buildStance(symbol, today, bars, levels, sentiment, now);
     const tape: Tape = { open: quoteRow.open, previousClose: quoteRow.previous_close, atr: atr(bars, 14), bigDay: bigMoveThreshold(bars.map((b) => b.close)) };
     for (const a of advisories) {
@@ -172,40 +226,14 @@ export async function evaluate(now = new Date()): Promise<EvaluateResult> {
         }
         dedupe = `${symbol}:${a.rule}:${a.direction}:${a.level !== null ? a.level.toFixed(0) : "x"}:${now.toISOString().slice(0, 13)}`;
       }
-      // The row is claimed before anything is written for it: a rule read off stored data holds all
-      // day, and its comment is written once, when the advisory is new — not on every cycle.
-      const id = await saveAdvisory(symbol, a, dedupe, now);
-      if (id === null) continue;
-      // One event on both metals is one piece of news: whichever reported it first is commented and pushed.
-      const twin = await twinFired(symbol === "XAUUSD" ? "GC" : "XAUUSD", a, now);
-      let comment: string | null = null;
-      if (a.strength >= 2 && !twin) {
-        const written = await writeComment({
-          symbol, symbolName: def.name, unit: def.unit, rule: a.rule, level: a.level,
-          advisoryTitle: a.title, advisoryBody: a.body, direction: a.direction,
-          price: quoteRow.price, changePercent: quoteRow.change_percent,
-          resistance: levels.resistance, support: levels.support,
-          stance: stanceResult ? { word: stanceZh(stanceResult.stance), reasons: stanceResult.reasons } : null,
-          recentNews: headlines,
-        });
-        comment = written.text;
-        await storeComment(id, comment, written.source);
-      }
-      let pushed = false;
-      // Push discipline: only the rules on the whitelist are worth a ping (see PUSH_RULES); the
-      // rest live on the page's signal list as context.
-      if (a.strength >= 2 && !twin && PUSH_RULES.has(a.rule)) {
-        const results = await deliverContent({
-          subjectKind: "market_advisory",
-          subjectId: `market:${id}`,
-          dedupeKey: `market-advisory-${id}`,
-          contentAt: now,
-          card: pushCard(a, def.name, comment ?? a.body, a.strength),
-          dingtalk: pushDingtalk(a, def.name, comment ?? a.body, a.strength),
-        });
-        pushed = results.some((r) => r.status === "sent");
-      }
-      fired.push({ symbol, rule: a.rule, strength: a.strength, pushed });
+      const announced = await announce(symbol, a, dedupe, {
+        price: quoteRow.price, changePercent: quoteRow.change_percent,
+        resistance: levels.resistance, support: levels.support,
+        stance: stanceResult ? { word: stanceZh(stanceResult.stance), reasons: stanceResult.reasons } : null,
+        headlines,
+      }, now);
+      if (!announced) continue;
+      fired.push({ symbol, rule: a.rule, strength: a.strength, pushed: announced.pushed });
     }
     if (symbol === "XAUUSD" && stanceResult) await storeStance(stanceResult);
   }

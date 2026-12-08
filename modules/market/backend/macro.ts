@@ -344,25 +344,39 @@ const RELEASE_HOUR = { fomc: 14, data: 8 } as const;
 const RELEASE_MINUTE = { fomc: 0, data: 30 } as const;
 
 /**
- * The next macro events after `now`: the FOMC dates are official; 非农 (first Friday) and CPI
- * (mid-month Wednesday) are inferred from the usual pattern and marked 预计, since the BLS release
- * calendar is not reachable to read. Each carries its Beijing moment, and is listed until then.
+ * The calendar from the Beijing day `from` on: the FOMC dates are official; 非农 (first Friday) and
+ * CPI (mid-month Wednesday) are inferred from the usual pattern and marked 预计, since the BLS release
+ * calendar is not reachable to read. Each carries its Beijing moment; those before `cutoff` (a
+ * "YYYY-MM-DD HH:mm" on the Beijing clock) are left out, and the rest are soonest first.
  */
-export function upcomingEvents(now = new Date()): MacroEvent[] {
-  const today = beijingDate(now.toISOString());
-  const nowStamp = `${today} ${beijingTime(now)}`;
+function calendarEvents(from: string, cutoff: string): MacroEvent[] {
   const out: MacroEvent[] = [];
-  for (const day of FOMC_DAYS) if (day >= today) out.push({ day, label: "FOMC 利率决议", exact: true, beijing: easternReleaseBeijing(day, RELEASE_HOUR.fomc, RELEASE_MINUTE.fomc) });
-  let month = today.slice(0, 7);
+  for (const day of FOMC_DAYS) if (day >= from) out.push({ day, label: "FOMC 利率决议", exact: true, beijing: easternReleaseBeijing(day, RELEASE_HOUR.fomc, RELEASE_MINUTE.fomc) });
+  let month = from.slice(0, 7);
   for (let i = 0; i < 3; i++) {
     const nfp = firstFriday(`${month}-01`);
-    if (nfp >= today) out.push({ day: nfp, label: "非农就业", exact: false, beijing: easternReleaseBeijing(nfp, RELEASE_HOUR.data, RELEASE_MINUTE.data) });
+    if (nfp >= from) out.push({ day: nfp, label: "非农就业", exact: false, beijing: easternReleaseBeijing(nfp, RELEASE_HOUR.data, RELEASE_MINUTE.data) });
     const cpi = midMonthWednesday(`${month}-12`);
-    if (cpi >= today) out.push({ day: cpi, label: "CPI 通胀数据", exact: false, beijing: easternReleaseBeijing(cpi, RELEASE_HOUR.data, RELEASE_MINUTE.data) });
+    if (cpi >= from) out.push({ day: cpi, label: "CPI 通胀数据", exact: false, beijing: easternReleaseBeijing(cpi, RELEASE_HOUR.data, RELEASE_MINUTE.data) });
     month = nextMonth(month);
   }
-  const moment = (e: MacroEvent) => `${e.beijing.day} ${e.beijing.time}`;
-  return out.filter((e) => moment(e) >= nowStamp).sort((a, b) => moment(a).localeCompare(moment(b))).slice(0, 6);
+  return out.filter((e) => moment(e) >= cutoff).sort((a, b) => moment(a).localeCompare(moment(b))).slice(0, 6);
+}
+
+const moment = (e: MacroEvent) => `${e.beijing.day} ${e.beijing.time}`;
+
+/** The next macro events after `now`, each listed until its Beijing moment has passed. */
+export function upcomingEvents(now = new Date()): MacroEvent[] {
+  const today = beijingDate(now.toISOString());
+  return calendarEvents(today, `${today} ${beijingTime(now)}`);
+}
+
+/** The macro releases of the last `minutes`, latest first: the window a jump on the tape may belong to. */
+export function recentEvents(now = new Date(), minutes = 60): MacroEvent[] {
+  const since = new Date(now.getTime() - minutes * 60_000);
+  return calendarEvents(beijingDate(since.toISOString()), `${beijingDate(since.toISOString())} ${beijingTime(since)}`)
+    .filter((e) => moment(e) <= `${beijingDate(now.toISOString())} ${beijingTime(now)}`)
+    .reverse();
 }
 
 export { addDays };

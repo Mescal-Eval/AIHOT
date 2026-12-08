@@ -41,6 +41,9 @@ export const SYMBOLS: ReadonlyArray<SymbolDef> = [
 
 export const GOLD_SYMBOLS = ["XAUUSD", "GC"] as const;
 
+/** The symbol the tape reading follows (backend/tape.ts): London spot, the price the site leads with. */
+export const TAPE_SYMBOL = "XAUUSD";
+
 /** Gold ETFs and miners: quotes only, on the slower poll. */
 export const isEquity = (def: Pick<SymbolDef, "role">) => def.role === "etf" || def.role === "stock";
 

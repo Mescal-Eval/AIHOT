@@ -11,7 +11,7 @@ const base = () => config.siteUrl;
 const RULE_ZH: Record<string, string> = {
   breakout: "向上突破", breakdown: "向下跌破", ma_cross: "均线交叉", rsi_overbought: "超买",
   rsi_oversold: "超卖", vol_spike: "波动骤升", big_move: "大幅波动", near_level: "逼近关键位",
-  dxy_divergence: "与美元同向", boll_break: "布林轨道", macd_turn: "动能转换",
+  dxy_divergence: "与美元同向", boll_break: "布林轨道", macd_turn: "动能转换", jump: "盘中突发",
 };
 
 export function advisoryTitle(a: AdvisoryRow): string {

@@ -94,7 +94,7 @@ export default {
           </div>
 
           <div>
-            <p className={CAPTION}>综合倾向与消息面</p>
+            <p className={CAPTION}>方向背景与消息面</p>
             {stanceLabel ? (
               <>
                 <p className="flex flex-wrap items-baseline gap-x-2">
@@ -102,7 +102,7 @@ export default {
                   {reasons.length > 0 && <span className="text-[13px] text-ink-2">{reasons.join("；")}</span>}
                 </p>
               </>
-            ) : <p className="py-2 text-[13px] text-ink-4">当日倾向尚未生成</p>}
+            ) : <p className="py-2 text-[13px] text-ink-4">当日的方向背景尚未生成</p>}
             {newsTotal > 0 && (
               <p className="num mt-2 text-[13px] text-ink-2">
                 昨日入选 {newsTotal} 条：<span className="text-up">利多金价 {data.drivers.bullish}</span> · <span className="text-down">利空金价 {data.drivers.bearish}</span>

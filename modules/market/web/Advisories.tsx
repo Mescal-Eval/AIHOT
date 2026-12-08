@@ -33,7 +33,7 @@ export function Advisories({ items, performance }: { items: Advisory[]; performa
     <section className="card mt-4 p-4">
       <h2 className="mb-3 text-[15px] font-semibold text-ink">关键点信号</h2>
       {items.length === 0 ? (
-        <p className="py-6 text-center text-[13px] text-ink-4">还没有触发过信号。触发条件包括：突破或跌破关键位、均线交叉、RSI 极值、波动骤升、单日大幅波动等。</p>
+        <p className="py-6 text-center text-[13px] text-ink-4">还没有触发过信号。触发条件包括：突破或跌破关键位、盘中半小时急涨急跌、单日大幅波动、均线交叉、RSI 极值、波动骤升等。</p>
       ) : (
         <ul className="divide-y divide-line-soft">
           {items.map((a) => (

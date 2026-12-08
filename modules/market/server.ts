@@ -8,7 +8,7 @@ import { beijingDate, beijingTime } from "@aihot/contracts/time";
 import { registerMarketRoutes } from "./api/http.ts";
 import { marketAbilities } from "./backend/ability.ts";
 import { refreshIntraday } from "./backend/candles.ts";
-import { runDaily } from "./backend/daily.ts";
+import { catchUpDaily, runDaily } from "./backend/daily.ts";
 import { evaluate } from "./backend/evaluate.ts";
 import { llmsLines } from "./backend/llms.ts";
 import { refreshMacro } from "./backend/macro.ts";
@@ -18,6 +18,7 @@ import { pollEquities, pollQuotes, quotesAgeMs } from "./backend/quotes.ts";
 import { goldMarketBackground } from "./backend/score-context.ts";
 import { runSentiment } from "./backend/sentiment.ts";
 import { sentimentMarks } from "./backend/read.ts";
+import { runTape } from "./backend/tape.ts";
 
 /** A 1m/5m bar is worth a poll only while the metal trades; weekends and the CME break are quiet. */
 export function goldOpen(now = new Date()): boolean {
@@ -43,6 +44,9 @@ export const marketServer = defineServerModule({
   },
   schedules: [
     { name: "market.poll", cron: "* * * * *", missed: "skip", run: pollQuotes, when: collecting },
+    // The tape (the last half hour against its norms) is read a minute after each poll: a jump is
+    // worth telling while it is still happening, not at the next five-minute evaluation.
+    { name: "market.tape", cron: "* * * * *", missed: "skip", run: runTape, when: collecting },
     // Gold ETFs and miners move only while the A-share and Hong Kong boards trade; the job stays
     // quiet outside those hours.
     { name: "market.equities", cron: "*/5 * * * *", missed: "skip", run: pollEquities, when: collecting },
@@ -53,6 +57,9 @@ export const marketServer = defineServerModule({
     { name: "market.impact", cron: "*/15 * * * *", missed: "skip", run: () => runImpact(), when: collecting },
     { name: "market.macro", cron: "30 9 * * *", missed: "skip", run: refreshMacro, when: collecting },
     { name: "market.daily", cron: "0 7 * * *", missed: "once", run: runDaily, when: collecting },
+    // Snapshots the 07:00 job took without their day's daily bars are replaced as soon as the source
+    // answers for them; from five past the hour, so the two jobs never start together.
+    { name: "market.dailyCatchUp", cron: "5-59/5 * * * *", missed: "skip", run: catchUpDaily, when: collecting },
   ],
   // Feed cards: whether the classifier reads a selected report as lifting or weighing on gold.
   cardMarks: (articleIds) => sentimentMarks(articleIds),
@@ -62,12 +69,14 @@ export const marketServer = defineServerModule({
     const oneMinute = await sql`DELETE FROM market_candles WHERE bar = '1m' AND ts < now() - interval '7 days' RETURNING 1`;
     const fiveMinute = await sql`DELETE FROM market_candles WHERE bar = '5m' AND ts < now() - interval '90 days' RETURNING 1`;
     const advisories = await sql`DELETE FROM market_advisories WHERE occurred_at < now() - interval '180 days' RETURNING 1`;
+    // The tape reads the last hour and a few minutes off the minute quotes; the rest is history nobody reads.
+    const ticks = await sql`DELETE FROM market_ticks WHERE ts < now() - interval '2 days' RETURNING 1`;
     // Sentiment rows for articles that are no longer public must not keep feeding the stance.
     const sentiment = await sql`
       DELETE FROM market_sentiment m
       USING publications p
       WHERE m.article_id = p.article_id AND (NOT p.selected OR p.visibility <> 'public') RETURNING 1`;
-    return { marketCandlesDeleted: oneMinute.count + fiveMinute.count, marketAdvisoriesDeleted: advisories.count, marketSentimentDeleted: sentiment.count };
+    return { marketCandlesDeleted: oneMinute.count + fiveMinute.count, marketTicksDeleted: ticks.count, marketAdvisoriesDeleted: advisories.count, marketSentimentDeleted: sentiment.count };
   },
   alerts: async () => [...(await quoteStalenessFinding()), ...(await macroStalenessFinding())],
   agent: { abilities: marketAbilities },

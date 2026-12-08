@@ -7,7 +7,7 @@ import { QueryError, sendTextWithEtag, applyPublicHeaders, strictQuery } from "@
 import { marketFeed } from "../backend/feed.ts";
 import { intervalCandles, API_INTERVALS, type ApiInterval } from "../backend/candles.ts";
 import { macroSnapshot } from "../backend/macro.ts";
-import { articleImpact, currentLevels, dayReport, latestQuotes, latestStance, recentAdvisories, recentDrivers, signalPerformance } from "../backend/read.ts";
+import { articleImpact, currentLevels, dayReport, latestQuotes, latestStance, latestTape, recentAdvisories, recentDrivers, signalPerformance } from "../backend/read.ts";
 import { SYMBOLS, symbolDef } from "../backend/symbols.ts";
 
 const CC = {
@@ -15,7 +15,8 @@ const CC = {
   candles: "public, max-age=30, s-maxage=60, must-revalidate",
   levels: "public, max-age=300, s-maxage=300, must-revalidate",
   advisories: "public, max-age=60, s-maxage=60, must-revalidate",
-  stance: "public, max-age=300, s-maxage=300, must-revalidate",
+  // The direction background moves with the daily bar; the tape reading beside it changes by the minute.
+  stance: "public, max-age=30, s-maxage=60, must-revalidate",
   daily: "public, max-age=300, s-maxage=300, must-revalidate",
 };
 
@@ -96,11 +97,13 @@ export function registerMarketRoutes(app: FastifyInstance): void {
     return sendV1(req, reply, macro, { etagPrefix: "market-macro", cacheControl: CC.levels, etagOf: { macro } });
   }));
 
+  // The day's direction background, and the tape's latest reading: what the last half hour did.
+  // `tape` is null before the first reading, and for every symbol but London spot.
   app.get("/api/v1/market/stance", publicHandler(async (req, reply) => {
     const q = strictQuery(req, ["symbol"]);
     const symbol = symbolParam(q.symbol, "XAUUSD");
-    const stance = await latestStance(symbol);
-    return sendV1(req, reply, { symbol, stance }, { etagPrefix: `market-stance-${symbol}`, cacheControl: CC.stance, etagOf: { symbol, stance } });
+    const [stance, tape] = await Promise.all([latestStance(symbol), latestTape(symbol)]);
+    return sendV1(req, reply, { symbol, stance, tape }, { etagPrefix: `market-stance-${symbol}`, cacheControl: CC.stance, etagOf: { symbol, stance, tape } });
   }));
 
   // The daily report's market block: the day before's bars, signals and news read, the day's levels

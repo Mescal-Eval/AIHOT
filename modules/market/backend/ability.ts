@@ -3,7 +3,7 @@
 import { SITE } from "@aihot/site";
 import { beijingStamp } from "@aihot/contracts/time";
 import { z } from "zod";
-import { latestQuotes, recentAdvisories, currentLevels, latestStance, recentDrivers } from "./read.ts";
+import { latestQuotes, recentAdvisories, currentLevels, latestStance, latestTape, recentDrivers, type StanceRow, type TapeRow } from "./read.ts";
 import { macroSnapshot, type MacroSnapshot } from "./macro.ts";
 import { stanceZh } from "./stance.ts";
 
@@ -43,10 +43,23 @@ function relatedLines(macro: MacroSnapshot, quotes: Awaited<ReturnType<typeof la
   return lines;
 }
 
-/** "现在行情如何" 的完整回答：报价、关键位、倾向、金银比与黄金ETF、今天的新闻驱动、最近的信号。 */
+/** "盘面状态与方向背景"：先说最近半小时发生了什么，再说日线上的方向。两者分开写，谁也不替谁发言。 */
+function backgroundLines(tape: TapeRow | null, stance: StanceRow | null): string[] {
+  const lines: string[] = [];
+  if (tape) {
+    const facts = [`近 30 分钟 ${signed(tape.move30)}%`, `约为同时段常态的 ${Math.abs(tape.z30).toFixed(1)} 倍`];
+    if (tape.move60 !== null) facts.push(`近 1 小时 ${signed(tape.move60)}%`);
+    if (tape.rvol !== null) facts.push(`期金成交 ${tape.rvol.toFixed(1)} 倍常态`);
+    lines.push(`盘面：${tape.stateLabel}（${facts.join("，")}），截至 ${beijingStamp(tape.asOf)}。表达的是正在发生什么，不是看多看空。`);
+  }
+  if (stance) lines.push(`方向背景：${stanceZh(stance.stance)}（日线口径，技术 ${stance.technical.toFixed(2)}，新闻情绪 ${stance.sentiment.toFixed(2)}，${stance.day}）。${stance.reasons.join("；")}。`);
+  return lines;
+}
+
+/** "现在行情如何" 的完整回答：报价、关键位、盘面状态与方向背景、金银比与黄金ETF、今天的新闻驱动、最近的信号。 */
 export async function marketAnswer(): Promise<string> {
-  const [quotes, levels, stance, advisories, drivers, macro] = await Promise.all([
-    latestQuotes(), currentLevels("XAUUSD"), latestStance("XAUUSD"), recentAdvisories(8), recentDrivers(24), macroSnapshot(),
+  const [quotes, levels, stance, tape, advisories, drivers, macro] = await Promise.all([
+    latestQuotes(), currentLevels("XAUUSD"), latestStance("XAUUSD"), latestTape("XAUUSD"), recentAdvisories(8), recentDrivers(24), macroSnapshot(),
   ]);
   const lines: string[] = [`## ${SITE.name}黄金行情（${beijingStamp(new Date())}）`, ""];
   if (!quotes.length) {
@@ -66,10 +79,8 @@ export async function marketAnswer(): Promise<string> {
     if (l.support.length) lines.push(`下方支撑：${l.support.map((s) => `${s.price.toFixed(2)}（${s.kind}）`).join("、")}。`);
     if (l.pivot !== null) lines.push(`今日枢轴点 ${l.pivot.toFixed(2)}。`);
   }
-  if (stance) {
-    lines.push("", "### 综合倾向", "");
-    lines.push(`${stance.day}：${stanceZh(stance.stance)}（技术 ${stance.technical.toFixed(2)}，新闻情绪 ${stance.sentiment.toFixed(2)}）。${stance.reasons.join("；")}。`);
-  }
+  const background = backgroundLines(tape, stance);
+  if (background.length) lines.push("", "### 盘面状态与方向背景", "", ...background);
   const related = relatedLines(macro, quotes);
   if (related.length) lines.push("", ...related);
   const driversTotal = drivers.bullish + drivers.bearish + drivers.neutral;
@@ -89,7 +100,7 @@ export async function marketAnswer(): Promise<string> {
 export async function advisoriesAnswer(): Promise<string> {
   const items = await recentAdvisories(20);
   if (!items.length) {
-    return [`## ${SITE.name}关键点信号`, "", "还没有触发过信号。触发条件：突破/跌破关键位、均线交叉、RSI 极值、波动骤升、单日大幅波动等。", "", DISCLAIMER].join("\n");
+    return [`## ${SITE.name}关键点信号`, "", "还没有触发过信号。触发条件：突破/跌破关键位、盘中半小时急涨急跌、单日大幅波动、均线交叉、RSI 极值、波动骤升等。", "", DISCLAIMER].join("\n");
   }
   const lines = [`## ${SITE.name}关键点信号（最近 ${items.length} 条）`, ""];
   for (const a of items) lines.push(`- ${beijingStamp(a.occurredAt)}：${a.title}${a.comment ? ` — ${a.comment}` : ""}`);
@@ -103,14 +114,14 @@ export const marketAbilities = [
   {
     path: "/market",
     title: "黄金行情",
-    ask: "现在金价多少、关键位在哪、什么倾向",
+    ask: "现在金价多少、盘面怎么样、关键位在哪、日线方向如何",
     answer: marketAnswer,
     etagPrefix: "agent-market",
     cacheControl: "public, max-age=30, s-maxage=30, must-revalidate",
     mcp: {
       tool: "get_market",
-      use: "for current gold quotes, key levels and the day's stance",
-      description: `Get current gold market quotes (XAU/USD spot, COMEX futures, London silver, domestic gold, USD index, US 10Y), the gold/silver ratio, A-share gold ETFs (with shares outstanding) and gold miners, today's key support/resistance levels and the rule-based stance. Read-only market data; not investment advice.`,
+      use: "for current gold quotes, key levels, the tape's state and the daily direction background",
+      description: `Get current gold market quotes (XAU/USD spot, COMEX futures, London silver, domestic gold, USD index, US 10Y), the gold/silver ratio, A-share gold ETFs (with shares outstanding) and gold miners, today's key support/resistance levels, the tape's latest reading (what the last half hour did against its norms: calm, heightened or a jump) and the daily direction background. Read-only market data; not investment advice.`,
       input: MARKET_INPUT,
       run: async () => ({ text: await marketAnswer(), structured: { quotes: await latestQuotes() } }),
     },

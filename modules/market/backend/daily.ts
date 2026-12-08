@@ -1,9 +1,10 @@
 // The 07:00 job: refresh daily bars, snapshot the day's indicators and key levels (the rules
 // compare against yesterday's snapshot), snapshot the gold ETFs' shares outstanding, and store
-// yesterday's stance for the report and the API.
+// yesterday's stance for the report and the API. The catch-up job replaces the snapshots that had
+// to be taken without their day's bars once the source answers for them.
 import { beijingDate } from "@aihot/contracts/time";
 import { sql } from "@aihot/backend/db";
-import { dailyCandles, refreshDaily } from "./candles.ts";
+import { complete, dailyCandles, refreshDaily } from "./candles.ts";
 import { keyLevels } from "./levels.ts";
 import { snapshotEtfShares } from "./macro.ts";
 import { recentSentiment } from "./sentiment.ts";
@@ -24,29 +25,22 @@ export interface Metrics {
   bollLower: number | null;
 }
 
-export async function runDaily(now = new Date()): Promise<{ symbols: string[]; stance: StanceResult | null; etfShares: string[] }> {
-  await refreshDaily();
+export interface DailyResult {
+  /** The symbols whose indicators and key levels the day's snapshot holds. */
+  symbols: string[];
+  /** Snapshotted without their day's daily bars, which the source refused; the catch-up job replaces them. */
+  owed: string[];
+  stance: StanceResult | null;
+  etfShares: string[];
+}
+
+export async function runDaily(now = new Date()): Promise<DailyResult> {
   const day = beijingDate(now);
+  const round = await refreshDaily();
+  const owed = new Set(round.missed.map((m) => m.symbol));
   const symbols: string[] = [];
-  let stance: StanceResult | null = null;
   for (const key of CANDLE_SYMBOLS) {
-    const def = symbolDef(key)!;
-    const bars = await dailyCandles(key);
-    const levels = keyLevels(key, day, bars, def.roundStep);
-    if (!levels) continue;
-    const closes = bars.map((b) => b.close);
-    const macdV = macd(closes);
-    const metrics: Metrics = {
-      ma5: sma(closes, 5), ma20: sma(closes, 20), ma60: sma(closes, 60),
-      rsi: rsi(closes), histogram: macdV?.histogram ?? null,
-      realizedVol: realizedVol(closes),
-      atr: atr(bars), bollUpper: bollinger(closes)?.upper ?? null, bollLower: bollinger(closes)?.lower ?? null,
-    };
-    await sql`
-      INSERT INTO market_indicators (symbol, day, metrics, levels)
-      VALUES (${key}, ${day}, ${sql.json(metrics as never)}, ${sql.json(levels as never)})
-      ON CONFLICT (symbol, day) DO UPDATE SET metrics = EXCLUDED.metrics, levels = EXCLUDED.levels, created_at = now()`;
-    symbols.push(key);
+    if (await snapshotIndicators(key, day, owed.has(key))) symbols.push(key);
   }
   // The gold ETFs' shares, before the boards open: the last session's creations and redemptions.
   const etfShares = await snapshotEtfShares(now);
@@ -54,11 +48,56 @@ export async function runDaily(now = new Date()): Promise<{ symbols: string[]; s
   const bars = await dailyCandles("XAUUSD");
   const levels = keyLevels("XAUUSD", day, bars, symbolDef("XAUUSD")?.roundStep ?? null);
   const sentiment = await recentSentiment(72);
+  let stance: StanceResult | null = null;
   if (levels) {
     stance = buildStance("XAUUSD", day, bars, levels, sentiment, now);
     if (stance) await storeStance(stance);
   }
-  return { symbols, stance, etfShares };
+  return { symbols, owed: [...owed], stance, etfShares };
+}
+
+/**
+ * The day's indicators and key levels of one symbol, off whatever daily bars are stored. One taken
+ * without the day's bars is marked: its pivots are a day old until the catch-up job replaces it.
+ */
+export async function snapshotIndicators(symbol: string, day: string, stale: boolean): Promise<boolean> {
+  const def = symbolDef(symbol);
+  if (!def) return false;
+  const bars = await dailyCandles(symbol);
+  const levels = keyLevels(symbol, day, bars, def.roundStep);
+  if (!levels) return false;
+  const closes = bars.map((b) => b.close);
+  const metrics: Metrics = {
+    ma5: sma(closes, 5), ma20: sma(closes, 20), ma60: sma(closes, 60),
+    rsi: rsi(closes), histogram: macd(closes)?.histogram ?? null,
+    realizedVol: realizedVol(closes),
+    atr: atr(bars), bollUpper: bollinger(closes)?.upper ?? null, bollLower: bollinger(closes)?.lower ?? null,
+  };
+  await sql`
+    INSERT INTO market_indicators (symbol, day, metrics, levels, daily_stale)
+    VALUES (${symbol}, ${day}, ${sql.json(metrics as never)}, ${sql.json(levels as never)}, ${stale})
+    ON CONFLICT (symbol, day) DO UPDATE SET metrics = EXCLUDED.metrics, levels = EXCLUDED.levels,
+      daily_stale = EXCLUDED.daily_stale, created_at = now()`;
+  return true;
+}
+
+/**
+ * Replaces today's snapshots that were taken without their daily bars, as soon as the source answers
+ * for them. While some are still owed the run counts as failed, naming them.
+ */
+export async function catchUpDaily(now = new Date(), fetcher?: Parameters<typeof refreshDaily>[1]): Promise<{ caughtUp: string[] }> {
+  const day = beijingDate(now);
+  const owed = await sql<{ symbol: string }[]>`SELECT symbol FROM market_indicators WHERE day = ${day} AND daily_stale ORDER BY symbol`;
+  if (!owed.length) return { caughtUp: [] };
+  const symbols = owed.map((r) => r.symbol);
+  const round = await refreshDaily(symbols, fetcher);
+  const caughtUp: string[] = [];
+  for (const symbol of symbols) {
+    if (round.missed.some((m) => m.symbol === symbol)) continue;
+    if (await snapshotIndicators(symbol, day, false)) caughtUp.push(symbol);
+  }
+  complete(round);
+  return { caughtUp };
 }
 
 /** The stance reading of its Beijing day; a later reading of the same day replaces the earlier one. */

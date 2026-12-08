@@ -1,6 +1,7 @@
 // The module's database behaviour: quote upserts never go backwards in time, the read layer serves
 // what was stored, a day's advisories keep to that Beijing day, the report block reads the day before,
-// a rule read off stored data is commented once, retention prunes old bars, and the content push records
+// a rule read off stored data is commented once, the minute tape stores its reading and announces a jump
+// once, retention prunes old bars, and the content push records
 // the advisory as skipped while the channel valve is off.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
@@ -12,8 +13,12 @@ import { stub } from "../../../tests/setup.ts";
 import { storeQuotes } from "../backend/quotes.ts";
 import { evaluate, twinFired } from "../backend/evaluate.ts";
 import { goldMarketBackground } from "../backend/score-context.ts";
-import { dayReport, lastClosedBar, latestQuotes, advisoriesForDay, currentLevels, recentDrivers } from "../backend/read.ts";
-import { intradayCandles } from "../backend/candles.ts";
+import { dayReport, lastClosedBar, latestQuotes, advisoriesForDay, currentLevels, latestTape, recentDrivers, storedDaySnapshot } from "../backend/read.ts";
+import { dailyCandles, intradayCandles, refreshDaily, refreshIntraday } from "../backend/candles.ts";
+import { catchUpDaily, snapshotIndicators } from "../backend/daily.ts";
+import { keyLevels } from "../backend/levels.ts";
+import { CANDLE_SYMBOLS, symbolDef } from "../backend/symbols.ts";
+import { runTape } from "../backend/tape.ts";
 import { marketServer } from "../server.ts";
 import type { RoutedQuote } from "../backend/providers/router.ts";
 
@@ -25,12 +30,14 @@ const quote = (symbol: string, price: number, quoteAt: string, sourceName = "新
 });
 
 before(async () => {
+  await sql`DELETE FROM market_ticks`;
   await sql`DELETE FROM market_quotes`;
   await sql`DELETE FROM market_advisories`;
   await sql`DELETE FROM market_indicators`;
 });
 
 after(async () => {
+  await sql`DELETE FROM market_ticks`;
   await sql`DELETE FROM market_quotes`;
   await sql`DELETE FROM market_advisories`;
   await sql`DELETE FROM market_indicators`;
@@ -52,6 +59,9 @@ test("storeQuotes: newer wins, older never overwrites", async () => {
   await storeQuotes([quote("XAUUSD", 3600, "2026-12-01T13:00:00+08:00")], at("2026-12-01T14:06:00+08:00"));
   const [after2] = await sql<{ price: number }[]>`SELECT price FROM market_quotes WHERE symbol = 'XAUUSD'`;
   assert.equal(after2!.price, 3640);
+  // London spot's new prices join the minute record, once each; a repeated or older quote and other symbols do not.
+  const ticks = await sql<{ symbol: string; price: number }[]>`SELECT symbol, price FROM market_ticks ORDER BY ts`;
+  assert.deepEqual(ticks.map((t) => [t.symbol, t.price]), [["XAUUSD", 3630], ["XAUUSD", 3640]]);
 });
 
 test("latestQuotes names every symbol with the site's display fields", async () => {
@@ -225,6 +235,73 @@ test("currentLevels reads today's stored snapshot, and falls back to computing",
   assert.equal((found.metrics as { rsi?: number }).rsi, 61.5);
 });
 
+test("a K-line request the source refuses costs only itself; a day's snapshot taken without its bars is replaced when they arrive", async () => {
+  const mine = "测试K线";
+  const day = "2026-12-08";
+  await sql`DELETE FROM market_candles WHERE source_name = ${mine}`;
+  await sql`DELETE FROM market_indicators WHERE day = ${day}`;
+  // The source answers every request with 40 bars, except that the daily history grows a bar (the day's
+  // forming one) once `depth` is 41. `refused` names what it closes the connection on.
+  let depth = 40;
+  const refused = new Set<string>();
+  const asked = new Map<string, number>();
+  const source: NonNullable<Parameters<typeof refreshIntraday>[0]> = async (symbol, bar) => {
+    const key = `${symbol}/${bar}`;
+    const calls = (asked.get(key) ?? 0) + 1;
+    asked.set(key, calls);
+    if (refused.has(key) && !(key === "XAUUSD/5m" && calls > 1)) throw new Error("fetch failed");
+    const count = bar === "1d" ? depth : 40;
+    const start = bar === "1d" ? Date.UTC(2026, 9, 29) : Date.UTC(2026, 11, 7, 22, 5);
+    const step = bar === "1d" ? 86_400_000 : 300_000;
+    return Array.from({ length: count }, (_, i) => {
+      const close = 3800 + (i % 9) - 4;
+      return { symbol, bar, ts: new Date(start + i * step), open: close - 1, high: close + 2, low: close - 2, close, volume: 10 + i, sourceName: mine };
+    });
+  };
+  const storedBars = async (symbol: string, bar: string) =>
+    (await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM market_candles WHERE symbol = ${symbol} AND bar = ${bar} AND source_name = ${mine}`)[0]!.n;
+  const stale = async () =>
+    (await sql<{ symbol: string }[]>`SELECT symbol FROM market_indicators WHERE day = ${day} AND daily_stale ORDER BY symbol`).map((r) => r.symbol);
+  try {
+    // One round: GC's 5-minute bars are refused for good, XAUUSD's once; everything else is stored.
+    refused.add("GC/5m");
+    refused.add("XAUUSD/5m");
+    await assert.rejects(refreshIntraday(source), /K 线有 1 项没取到：GC\/5m/);
+    for (const symbol of CANDLE_SYMBOLS) for (const bar of ["1m", "5m"]) {
+      assert.equal(await storedBars(symbol, bar), symbol === "GC" && bar === "5m" ? 0 : 40, `${symbol}/${bar}`);
+    }
+    assert.equal(asked.get("GC/5m"), 3, "a refused request is tried three times, then let go");
+    assert.equal(asked.get("XAUUSD/5m"), 2, "one that answers on its second try is stored");
+
+    // The 07:00 job: AU0's history from earlier days is stored, its day's bars are refused, so its
+    // snapshot is marked as taken without them.
+    refused.clear();
+    await refreshDaily(["AU0"], source);
+    refused.add("AU0/1d");
+    const morning = new Date(`${day}T07:05:00+08:00`);
+    const round = await refreshDaily(undefined, source);
+    assert.deepEqual(round.missed.map((m) => `${m.symbol}/${m.bar}`), ["AU0/1d"]);
+    for (const symbol of CANDLE_SYMBOLS) await snapshotIndicators(symbol, day, round.missed.some((m) => m.symbol === symbol));
+    assert.deepEqual(await stale(), ["AU0"]);
+    // Still refused: the catch-up names it and leaves the marker.
+    await assert.rejects(catchUpDaily(morning, source), /K 线有 1 项没取到：AU0\/1d/);
+    assert.deepEqual(await stale(), ["AU0"]);
+    // The day's bar arrives: the snapshot is taken again off it, and nothing is owed afterwards.
+    refused.clear();
+    depth = 41;
+    const before = (await storedDaySnapshot("AU0", day))!.levels as { reference: number };
+    assert.deepEqual(await catchUpDaily(morning, source), { caughtUp: ["AU0"] });
+    assert.deepEqual(await stale(), []);
+    const levels = keyLevels("AU0", day, await dailyCandles("AU0"), symbolDef("AU0")!.roundStep) as { reference: number } | null;
+    assert.notEqual(levels!.reference, before.reference, "the replaced snapshot reads the new bar");
+    assert.deepEqual((await storedDaySnapshot("AU0", day))!.levels, JSON.parse(JSON.stringify(levels)));
+    assert.deepEqual(await catchUpDaily(morning, source), { caughtUp: [] });
+  } finally {
+    await sql`DELETE FROM market_candles WHERE source_name = ${mine}`;
+    await sql`DELETE FROM market_indicators WHERE day = ${day}`;
+  }
+});
+
 test("retention prunes old intraday bars and dead sentiment", async () => {
   await sql`
     INSERT INTO market_candles (symbol, bar, ts, open, high, low, close, source_name)
@@ -282,4 +359,89 @@ test("content push with the valve off records the delivery as skipped", async ()
   assert.deepEqual(results, []);
   const [row] = await sql<{ n: number }[]>`SELECT count(*) AS n FROM deliveries WHERE subject_kind = 'market_advisory'`;
   assert.equal(row!.n, 0);
+});
+
+test("the minute tape: a reading is stored, a jump is announced once and its reversal again, a stopped quote reads as nothing", async () => {
+  // Two days of quiet 5-minute bars closing at 21:40 on the 4th: no half hour moves more than 0.06%.
+  const now = at("2026-12-04T21:40:00+08:00");
+  const rows = Array.from({ length: 576 }, (_, i) => {
+    const ts = new Date(now.getTime() - (576 - i) * 5 * 60_000);
+    const close = 3800 * (1 + ((i * 3) % 7 - 3) * 0.0001);
+    return [
+      { symbol: "XAUUSD", bar: "5m", ts, open: close, high: close, low: close, close, volume: 0, source_name: "test" },
+      { symbol: "GC", bar: "5m", ts, open: close, high: close, low: close, close, volume: 100, source_name: "test" },
+    ];
+  }).flat();
+  const asked: string[] = [];
+  const provider = await stub((_hit, req) => {
+    asked.push(req.body);
+    return { id: "stub-comment", choices: [{ message: { content: JSON.stringify({ comment: "伦敦金现半小时上涨 1.00%，报 3838.00，幅度明显偏离近期的常态，暂未见对应的消息。" }) } }], usage: { prompt_tokens: 1, completion_tokens: 1 } };
+  });
+  const env = { LLM_BASE_URL: process.env.LLM_BASE_URL, LLM_API_KEY: process.env.LLM_API_KEY, LLM_MODEL: process.env.LLM_MODEL, MODEL_CALLS_ENABLED: process.env.MODEL_CALLS_ENABLED };
+  Object.assign(process.env, { LLM_BASE_URL: `${provider.url}/v1`, LLM_API_KEY: "test-key", LLM_MODEL: "test-model", MODEL_CALLS_ENABLED: "true" });
+  const installed = serverModules();
+  installModules([marketServer]);
+  const setQuote = (price: number, quoteAt: Date) => sql`
+    INSERT INTO market_quotes (symbol, price, open, high, low, previous_close, change_percent, quote_at, source_name, delayed, fetched_at)
+    VALUES ('XAUUSD', ${price}, 3800, ${price}, ${price}, 3800, ${(price / 3800 - 1) * 100}, ${quoteAt}, 'test', false, ${quoteAt})
+    ON CONFLICT (symbol) DO UPDATE SET price = EXCLUDED.price, previous_close = EXCLUDED.previous_close, change_percent = EXCLUDED.change_percent,
+      quote_at = EXCLUDED.quote_at, source_name = EXCLUDED.source_name, fetched_at = EXCLUDED.fetched_at`;
+  const jumps = async () => (await sql<{ direction: string; strength: number; comment: string | null }[]>`
+    SELECT direction, strength, comment FROM market_advisories WHERE rule = 'jump' ORDER BY id`);
+  try {
+    await sql`INSERT INTO market_candles ${sql(rows)} ON CONFLICT (symbol, bar, ts) DO NOTHING`;
+    // The minute record: a quote a minute for the last 75 minutes, on the same quiet path.
+    const ticks = Array.from({ length: 75 }, (_, i) => ({ symbol: "XAUUSD", ts: new Date(now.getTime() - (75 - i) * 60_000), price: 3800 * (1 + ((i * 3) % 7 - 3) * 0.0001) }));
+    await sql`INSERT INTO market_ticks ${sql(ticks)} ON CONFLICT DO NOTHING`;
+    await setQuote(3800, now);
+    assert.deepEqual(await runTape(now), { read: true, fired: false });
+    const calm = await latestTape("XAUUSD");
+    assert.equal(calm?.stateLabel, "平静");
+    assert.equal(calm?.jumpAt, null);
+    assert.equal(calm?.rvol, 1, "six complete futures bars of 100 lots against an hour's median of 600");
+    assert.equal(asked.length, 0, "a quiet half hour asks the model nothing");
+    // One percent inside the next minute is a jump, announced once…
+    const breakAt = new Date(now.getTime() + 60_000);
+    await setQuote(3838, breakAt);
+    assert.deepEqual(await runTape(breakAt), { read: true, fired: true });
+    // …and not again while the move is still inside its half hour.
+    assert.deepEqual(await runTape(new Date(now.getTime() + 2 * 60_000)), { read: true, fired: false });
+    assert.equal((await jumps()).length, 1);
+    const jumped = await latestTape("XAUUSD");
+    assert.equal(jumped?.stateLabel, "突发上涨");
+    assert.equal(jumped?.jumpAt, breakAt.toISOString());
+    // The reversal is a second event.
+    const reversalAt = new Date(now.getTime() + 10 * 60_000);
+    await setQuote(3750, reversalAt);
+    assert.deepEqual(await runTape(reversalAt), { read: true, fired: true });
+    const fired = await jumps();
+    assert.deepEqual(fired.map((j) => j.direction), ["up", "down"]);
+    assert.ok(fired.every((j) => j.strength === 3));
+    assert.equal((await latestTape("XAUUSD"))?.stateLabel, "突发下跌");
+    // The model wrote each one, and was handed no headline to hang a jump on.
+    assert.equal(asked.length, 2);
+    for (const body of asked) {
+      assert.ok(body.includes("【最近的入选新闻】无"), body.slice(0, 200));
+      assert.ok(body.includes("【方向背景】"));
+    }
+    assert.match(String(fired[0]!.comment), /暂未见对应的消息/);
+    // The next day's paper carries them among the day before's signals.
+    assert.equal((await dayReport("2026-12-05")).advisories.filter((a) => a.rule === "jump").length, 2);
+    // A quote that stopped moving describes no tape: nothing is stored and nothing fires.
+    assert.deepEqual(await runTape(new Date(now.getTime() + 40 * 60_000)), { read: false, fired: false });
+    assert.equal((await jumps()).length, 2);
+    assert.equal((await latestTape("XAUUSD"))?.asOf, reversalAt.toISOString());
+  } finally {
+    await sql`DELETE FROM market_advisories WHERE rule = 'jump'`;
+    await sql`DELETE FROM market_tape WHERE symbol = 'XAUUSD'`;
+    await sql`DELETE FROM market_ticks WHERE symbol = 'XAUUSD' AND ts >= ${new Date("2026-12-02T00:00:00+08:00")}`;
+    await sql`DELETE FROM market_candles WHERE source_name = 'test' AND bar = '5m'`;
+    await sql`DELETE FROM market_quotes WHERE symbol = 'XAUUSD'`;
+    await provider.close();
+    for (const [key, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    installModules(installed);
+  }
 });

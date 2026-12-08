@@ -53,8 +53,9 @@ export function reArmedSince(lastFired: Date | null, bars: Array<{ ts: Date; clo
  * Rules whose advisories are worth a push (strength permitting). The rest fire as page context
  * only: near-level, MACD turns and band touches are the same lines any free chart draws — pushing
  * them reads as noise and drowns the events that matter (the user-facing bar for "参考价值").
+ * "jump" is not a rule of this file: it is the tape's own reading of a half-hour move (tape.ts).
  */
-export const PUSH_RULES: ReadonlySet<string> = new Set(["breakout", "breakdown", "big_move", "cot_shift", "real_yield_jump", "dxy_divergence", "shfe_premium"]);
+export const PUSH_RULES: ReadonlySet<string> = new Set(["breakout", "breakdown", "big_move", "cot_shift", "real_yield_jump", "dxy_divergence", "shfe_premium", "jump"]);
 
 export interface SignalRecord { rule: string; direction: "up" | "down"; level: number | null; occurredAt: string }
 

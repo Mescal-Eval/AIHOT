@@ -5,9 +5,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { keyLevels, clusterLevels } from "../backend/levels.ts";
 import { bigMoveThreshold, reArmedSince, reviewBreakouts, runMacroRules, runRules } from "../backend/rules.ts";
-import { goldSilverRatio, interpretCot, parseFredCsv, upcomingEvents } from "../backend/macro.ts";
+import { goldSilverRatio, interpretCot, parseFredCsv, recentEvents, upcomingEvents } from "../backend/macro.ts";
 import { addDays, beijingDate } from "@aihot/contracts/time";
-import { buildStance, sentimentScore, technicalScore } from "../backend/stance.ts";
+import { buildStance, sentimentScore, technicalScore, technicalVotes } from "../backend/stance.ts";
 import type { DailyCandle } from "../backend/candles.ts";
 import type { LevelSet } from "../backend/levels.ts";
 import type { Quote } from "../backend/providers/types.ts";
@@ -122,11 +122,11 @@ test("dxy divergence fires when gold and the dollar move the same way", () => {
 test("stance: rising tape leans positive, falling negative, sentiment needs coverage", () => {
   const upBars = bars(80, (i) => ({ close: 100 + i * 0.5, high: 100 + i * 0.5 + 0.5, low: 100 + i * 0.5 - 0.5 }));
   const upLevels = keyLevels("XAUUSD", "2026-01-30", upBars, null)!;
-  const up = technicalScore(upBars, upLevels)!;
+  const up = technicalScore(upBars)!;
   assert.ok(up > 0, `up stance ${up}`);
   const downBars = bars(80, (i) => ({ close: 140 - i * 0.5, high: 140 - i * 0.5 + 0.5, low: 140 - i * 0.5 - 0.5 }));
   const downLevels = keyLevels("XAUUSD", "2026-01-30", downBars, null)!;
-  const down = technicalScore(downBars, downLevels)!;
+  const down = technicalScore(downBars)!;
   assert.ok(down < 0, `down stance ${down}`);
   const now = new Date("2026-01-30T12:00:00+08:00");
   // One article: the score is its direction value; confidence only weighs it against other entries.
@@ -142,6 +142,46 @@ test("stance: rising tape leans positive, falling negative, sentiment needs cove
   // Two classified articles cannot outvote the tape (weights need five).
   const against = buildStance("XAUUSD", "2026-01-30", downBars, downLevels, bullish, now)!;
   assert.notEqual(against.stance, "bullish");
+});
+
+test("the daily score is a direction background: no vote, and so no score, reads lower on a higher close", () => {
+  // A wandering tape; then its last bar is re-priced. Every step of the way from 4% below to 4%
+  // above: each line the price crosses is where the earlier reading of "where it sits between the
+  // nearest support and resistance" jumped backwards, as the line it passed turned from resistance
+  // into support. Votes are checked one by one: a single backwards vote hides in a seven-vote mean.
+  const wander = bars(160, (i) => {
+    const close = 200 + i * 0.2 + Math.sin(i / 4) * 5;
+    return { close, high: close + 1, low: close - 1 };
+  });
+  const last = wander.at(-1)!;
+  const shocked = (shock: number) => {
+    const close = last.close * (1 + shock);
+    return [...wander.slice(0, -1), { ...last, close, high: Math.max(last.high, close), low: Math.min(last.low, close) }];
+  };
+  const shocks = Array.from({ length: 101 }, (_, i) => -0.04 + i * 0.0008);
+  const readings = shocks.map((s) => technicalVotes(shocked(s))!);
+  for (const key of Object.keys(readings[0]!) as Array<keyof typeof readings[0]>) {
+    for (let i = 1; i < readings.length; i++) {
+      // Clamped votes may hold a step level (every vote is at its ceiling on a big enough jump); none may go back.
+      assert.ok(readings[i]![key] >= readings[i - 1]![key], `${key} at ${((shocks[i - 1]!) * 100).toFixed(2)}% → ${((shocks[i]!) * 100).toFixed(2)}%: ${readings[i - 1]![key].toFixed(3)} → ${readings[i]![key].toFixed(3)}`);
+    }
+  }
+  const scores = shocks.map((s) => technicalScore(shocked(s))!);
+  assert.ok(scores[0]! < 0 && scores.at(-1)! > 0, `from ${scores[0]!.toFixed(3)} to ${scores.at(-1)!.toFixed(3)}`);
+});
+
+test("the same five-day run is weaker evidence on a wild tape than on a calm one", () => {
+  // Two tapes end with the same five rising days of 1 each; before them one barely moves, the other
+  // swings by 25 every day.
+  const tape = (swing: number) => bars(130, (i) => {
+    const close = i < 125 ? 300 + (i % 2 ? swing : -swing) : 300 + (i - 124);
+    return { close, high: close + 1, low: close - 1 };
+  });
+  const calm = technicalVotes(tape(0.1))!;
+  const wild = technicalVotes(tape(12.5))!;
+  assert.equal(calm.momentum, 1, "a run this size is among the calm tape's strongest");
+  assert.ok(wild.momentum > 0 && wild.momentum < 0.75, `the same run on the wild tape: ${wild.momentum}`);
+  assert.ok(technicalScore(tape(0.1))! > technicalScore(tape(12.5))!, "and so is the whole reading");
 });
 
 test("rules read off stored data fire once per data point; live-price rules carry no key", () => {
@@ -214,6 +254,15 @@ test("data calendar: a US release is listed at its Beijing moment", () => {
   assert.deepEqual(moments, [...moments].sort());
   const evening = upcomingEvents(new Date("2026-12-04T14:00:00Z"));
   assert.ok(!evening.some((e) => e.day === "2026-12-04"), "非农 at 21:30 is past by 22:00");
+});
+
+test("data calendar: a release stays the window of the hour after it, latest first", () => {
+  // 非农 on 2026-12-04 at 21:30 Beijing is 13:30Z in winter.
+  assert.deepEqual(recentEvents(new Date("2026-12-04T13:29:00Z")), [], "before the release nothing has happened");
+  const justAfter = recentEvents(new Date("2026-12-04T13:40:00Z"));
+  assert.deepEqual(justAfter.map((e) => [e.day, e.label]), [["2026-12-04", "非农就业"]]);
+  // An hour after the release the window is past.
+  assert.deepEqual(recentEvents(new Date("2026-12-04T14:31:00Z")), []);
 });
 
 test("gold/silver ratio: its own day's move, and where it sits in the last year", () => {
