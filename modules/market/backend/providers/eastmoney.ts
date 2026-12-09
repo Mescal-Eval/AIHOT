@@ -23,7 +23,9 @@ export function quoteFromEastData(def: { key: string; name: string }, data: East
   const digits = data.f59;
   const price = scale(data.f43, digits);
   if (price === null || price <= 0) return null;
-  const previousClose = scale(data.f60, digits);
+  // The SHFE future's change is measured off the previous settlement (Sina's answer, the primary
+  // source); Eastmoney's f60 is the previous close, a basis this site does not mix in.
+  const previousClose = def.key === "AU0" ? null : scale(data.f60, digits);
   const open = scale(data.f46, digits);
   return {
     symbol: def.key, price,

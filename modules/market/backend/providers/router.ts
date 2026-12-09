@@ -4,7 +4,7 @@ import { fetchPaidQuote } from "./paid.ts";
 import { fetchSinaQuotes } from "./sina.ts";
 import { fetchEastQuotes } from "./eastmoney.ts";
 import { paidPollSeconds } from "../config.ts";
-import { EQUITY_SYMBOLS, symbolDef } from "../symbols.ts";
+import { EQUITY_SYMBOLS, SINA_FAST, symbolDef } from "../symbols.ts";
 import type { Quote } from "./types.ts";
 
 export interface RoutedQuote extends Quote {
@@ -44,7 +44,8 @@ function calibrate(q: Quote): Quote | null {
  * One Sina batch, one paid request, Eastmoney per symbol in parallel.
  */
 export async function fetchQuotes(now = new Date()): Promise<RoutedQuote[]> {
-  const [paid, sina] = await Promise.allSettled([fetchPaidIfDue(now), fetchSinaQuotes()]);
+  // The fast group only: the equities poll on their own schedule and must not join this request.
+  const [paid, sina] = await Promise.allSettled([fetchPaidIfDue(now), fetchSinaQuotes(SINA_FAST)]);
   const routed: RoutedQuote[] = [];
   const seen = new Set<string>();
   if (paid.status === "fulfilled" && paid.value) {
@@ -84,8 +85,13 @@ async function fetchPaidIfDue(now: Date): Promise<Quote | null> {
 /** How long ago the last paid attempt started (for diagnostics). */
 export const paidLastAttemptAgo = () => lastPaidAt ? Date.now() - lastPaidAt : null;
 
-/** The gold ETFs and miners on their own, slower poll: Eastmoney carries each of them alone. */
+/** The gold ETFs and miners on their own, slower poll: Eastmoney carries each of them, Sina backs up the ones it refuses. */
 export async function fetchEquityQuotes(now = new Date()): Promise<RoutedQuote[]> {
   const defs = EQUITY_SYMBOLS.map((key) => symbolDef(key)!);
-  return (await fetchEastQuotes(defs)).map((q) => withDelay(q, now.getTime()));
+  const east = await fetchEastQuotes(defs);
+  const got = new Set(east.map((q) => q.symbol));
+  const missing = defs.filter((d) => !got.has(d.key));
+  // Sina's own failure is not rethrown: the round is judged by what is missing either way.
+  const fromSina = missing.length ? await fetchSinaQuotes(missing).catch(() => []) : [];
+  return [...east, ...fromSina].map((q) => withDelay(q, now.getTime()));
 }

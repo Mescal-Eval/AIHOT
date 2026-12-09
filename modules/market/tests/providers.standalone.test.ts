@@ -1,11 +1,11 @@
-// Provider parsers on payloads captured live from the endpoints (2026-12-01), the comment
+// Provider parsers on payloads captured live from the endpoints (2026-12-01 and 2026-12-09), the comment
 // grounding guard, and the eastmoney fixed-point scale — the only places that know each source's
 // wire format. When a source changes its layout, fix the parser and this file together.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { quotesFromSinaText } from "../backend/providers/sina.ts";
 import { candlesFromEastKlines, quoteFromEastData } from "../backend/providers/eastmoney.ts";
-import { CANDLE_SYMBOLS, EQUITY_SYMBOLS, ETF_SYMBOLS, symbolDef, SYMBOLS } from "../backend/symbols.ts";
+import { CANDLE_SYMBOLS, EQUITY_SYMBOLS, ETF_SYMBOLS, SINA_FAST, symbolDef, SYMBOLS } from "../backend/symbols.ts";
 import { asiaEquitiesOpen } from "../backend/quotes.ts";
 import { allowedNumbers, clipComment, commentUsable, fallbackComment, grounded } from "../backend/commentary.ts";
 
@@ -13,7 +13,11 @@ const SINA_TEXT = `var hq_str_hf_XAU="3634.71,3626.590,3634.71,3635.06,3642.99,3
 var hq_str_hf_GC="3661.396,,3660.500,3660.900,3669.400,3613.100,14:21:22,3665.800,3653.000,0,3,1,2026-12-01,纽约黄金,0";
 var hq_str_hf_XAG="45.39,46.09,45.39,45.44,46.09,45.37,10:13:00,45.90,45.95,0,0,0,2026-12-04,伦敦银（现货白银）";
 var hq_str_DINIW="14:21:21,104.4056,104.4056,104.4323,1328,104.4505,104.4557,104.3229,104.4056,美元指数,2026-12-01";
-var hq_str_fx_susdcny="14:20:01,6.6526000000,6.6527000000,6.6528000000,15.0000000000,6.6530000000,6.6535000000,6.6520000000,6.6526000000,在岸人民币,-0.0030,-0.0002,0.0015,此行情由新浪财经计算得出,0.0000,0.0000,,2026-12-01";`;
+var hq_str_fx_susdcny="14:20:01,6.6526000000,6.6527000000,6.6528000000,15.0000000000,6.6530000000,6.6535000000,6.6520000000,6.6526000000,在岸人民币,-0.0030,-0.0002,0.0015,此行情由新浪财经计算得出,0.0000,0.0000,,2026-12-01";
+var hq_str_nf_AU0="黄金连续,150000,811.600,817.940,804.400,808.200,808.080,808.200,808.200,810.580,810.720,1,2,163818.000,294315,沪,黄金,2026-12-09,1,,,,,,,,,810.593,808.040,1,808.000,4,807.980,7,807.920,5,808.260,1,808.380,3,808.400,1,808.440,11";
+var hq_str_gds_AU9999="806.30,0,806.01,806.30,815.97,802.60,15:02:12,812.66,812.10,333196,500.00,30.00,2026-12-09,沪金99";
+var hq_str_sh518880="黄金ETF华安,7.660,7.720,7.655,7.707,7.622,7.654,7.655,468879123,3591792744.000,173000,7.654,259300,7.653,211600,7.652,60400,7.651,422500,7.650,2065000,7.655,250400,7.656,498600,7.657,245400,7.658,103500,7.659,2026-12-09,15:00:01,00,";
+var hq_str_rt_hk01818="ZHAOJIN MINING,招金矿业,16.700,16.950,16.930,16.460,16.730,-0.220,-1.298,16.720,16.730,145290224.590,8697923,15.693,0.000,42.139,13.640,2026/12/09,15:02:15,30|3,N|Y|Y,0.000|0.000|0.000,0|||0.000|0.000|0.000, |0,Y";`;
 
 test("sina payload → quotes for every wanted family", () => {
   const quotes = quotesFromSinaText(SYMBOLS, SINA_TEXT);
@@ -31,9 +35,37 @@ test("sina payload → quotes for every wanted family", () => {
   assert.equal(byKey.DXY?.price, 104.4056);
   assert.equal(byKey.DXY?.previousClose, 104.4323);
   assert.equal(byKey.USDCNY?.price, 6.6526);
+  // The SHFE future prices off the previous settlement, the basis COMEX uses; the SGE spot and the
+  // A-share ETF read like Eastmoney's answers; the HK line's slashes still make a Beijing stamp.
+  assert.equal(byKey.AU0?.price, 808.2);
+  assert.equal(byKey.AU0?.previousClose, 810.72);
+  assert.equal(byKey.AU0?.quoteAt.toISOString(), new Date("2026-12-09T15:00:00+08:00").toISOString());
+  assert.equal(byKey.AU9999?.price, 806.3);
+  assert.equal(byKey.AU9999?.previousClose, 812.66);
+  assert.equal(byKey.AU9999?.open, 812.1);
+  assert.equal(byKey["518880"]?.price, 7.655);
+  assert.equal(byKey["518880"]?.previousClose, 7.72);
+  assert.equal(byKey["518880"]?.high, 7.707);
+  assert.equal(byKey["518880"]?.quoteAt.toISOString(), new Date("2026-12-09T15:00:00+08:00").toISOString());
+  assert.equal(byKey["01818"]?.price, 16.73);
+  assert.equal(byKey["01818"]?.previousClose, 16.95);
+  // All clocks are minute-resolution, like the other families'.
+  assert.equal(byKey["01818"]?.quoteAt.toISOString(), new Date("2026-12-09T15:02:00+08:00").toISOString());
   // Symbols Sina does not carry stay out; every quote names its source.
   assert.ok(!byKey.US10Y);
   for (const q of quotes) assert.equal(q.sourceName, "新浪财经");
+});
+
+test("every followed symbol but the US 10Y has a Sina code to fall back on", () => {
+  assert.deepEqual(SYMBOLS.filter((s) => !s.sinaCodes?.length).map((s) => s.key), ["US10Y"]);
+  // Probed live on 2026-12-09; the SHFE and SGE codes differ from the symbol keys.
+  const codes = Object.fromEntries(SYMBOLS.map((s) => [s.key, s.sinaCodes?.[0]]));
+  assert.equal(codes.AU0, "nf_AU0");
+  assert.equal(codes.AU9999, "gds_AU9999");
+  for (const key of EQUITY_SYMBOLS) assert.ok(codes[key]?.endsWith(key), `${key}'s Sina code names it: ${codes[key]}`);
+  // The minute poll's own batch: Sina carries every non-equity symbol, the dollar/yuan among them
+  // (it has no Eastmoney code — dropping it here once cost the poll a false failure on a live day).
+  assert.deepEqual(SINA_FAST.map((s) => s.key), ["XAUUSD", "GC", "XAGUSD", "AU0", "AU9999", "DXY", "USDCNY"]);
 });
 
 test("eastmoney fixed-point quotes scale by f59", () => {
@@ -44,6 +76,8 @@ test("eastmoney fixed-point quotes scale by f59", () => {
   assert.equal(gc.quoteAt.toISOString(), new Date(1796105484 * 1000).toISOString());
   const au = quoteFromEastData(symbolDef("AU0")!, { f43: 77996, f59: 2, f60: 78570 })!;
   assert.equal(au.price, 779.96);
+  // Eastmoney's f60 is the previous close, a basis the SHFE future never mixes in (settlement only).
+  assert.equal(au.previousClose, null);
   const us10y = quoteFromEastData(symbolDef("US10Y")!, { f43: 49836, f59: 4, f60: 49555 })!;
   assert.equal(us10y.price, 4.9836);
   assert.equal(quoteFromEastData(symbolDef("GC")!, { f43: 0, f59: 1 }), null);
