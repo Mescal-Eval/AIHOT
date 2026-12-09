@@ -10,14 +10,14 @@ import { closeDb } from "@aihot/backend/db";
 import { installModules, serverModules } from "@aihot/backend/modules";
 import { addDays, beijingMidnight } from "@aihot/contracts/time";
 import { stub } from "../../../tests/setup.ts";
-import { storeQuotes } from "../backend/quotes.ts";
+import { pollEquities, pollQuotes, storeQuotes } from "../backend/quotes.ts";
 import { evaluate, twinFired } from "../backend/evaluate.ts";
 import { goldMarketBackground } from "../backend/score-context.ts";
 import { dayReport, lastClosedBar, latestQuotes, advisoriesForDay, currentLevels, latestTape, recentDrivers, storedDaySnapshot } from "../backend/read.ts";
 import { dailyCandles, intradayCandles, refreshDaily, refreshIntraday } from "../backend/candles.ts";
 import { catchUpDaily, snapshotIndicators } from "../backend/daily.ts";
 import { keyLevels } from "../backend/levels.ts";
-import { CANDLE_SYMBOLS, symbolDef } from "../backend/symbols.ts";
+import { CANDLE_SYMBOLS, EQUITY_SYMBOLS, SYMBOLS, isEquity, symbolDef } from "../backend/symbols.ts";
 import { runTape } from "../backend/tape.ts";
 import { marketServer } from "../server.ts";
 import type { RoutedQuote } from "../backend/providers/router.ts";
@@ -71,6 +71,27 @@ test("latestQuotes names every symbol with the site's display fields", async () 
   assert.equal(xau!.name, "伦敦金现");
   assert.equal(xau!.unit, "美元/盎司");
   assert.equal(xau!.digits, 2);
+});
+
+test("a poll the sources left short stores what arrived and goes on record naming the rest", async () => {
+  const round = (keys: ReadonlyArray<string>, quoteAt: string) => async () => keys.map((key) => quote(key, 3600, quoteAt, "东方财富"));
+  // The minute poll: the gold price that arrived is kept, the six that did not are named.
+  await assert.rejects(pollQuotes(at("2026-12-04T10:00:00+08:00"), round(["XAUUSD", "DXY"], "2026-12-04T10:00:00+08:00")), /报价有 6 个品种没取到：COMEX 期金、.*美元\/人民币$/);
+  const [xau] = await sql<{ price: number }[]>`SELECT price FROM market_quotes WHERE symbol = 'XAUUSD'`;
+  assert.equal(xau!.price, 3600);
+  // With every followed symbol in, the round is an ordinary one.
+  const every = SYMBOLS.filter((s) => !isEquity(s)).map((s) => s.key);
+  assert.equal((await pollQuotes(at("2026-12-04T10:01:00+08:00"), round(every, "2026-12-04T10:01:00+08:00"))).fetched, every.length);
+  // The equities' poll owes nothing outside the boards' hours, and names a fund the source refused while they trade.
+  const quiet = await pollEquities(at("2026-12-04T08:00:00+08:00"), round(["600547"], "2026-12-04T08:00:00+08:00"));
+  assert.deepEqual(quiet, { symbols: EQUITY_SYMBOLS.length, fetched: 0, stored: 0 });
+  await assert.rejects(pollEquities(at("2026-12-04T10:05:00+08:00"), round(EQUITY_SYMBOLS.slice(1), "2026-12-04T10:05:00+08:00")), /报价有 1 个品种没取到：黄金ETF华安$/);
+  const kept = await sql`SELECT 1 FROM market_quotes WHERE symbol = ANY(${EQUITY_SYMBOLS})`;
+  assert.equal(kept.length, EQUITY_SYMBOLS.length - 1);
+  // Leave the rows the other tests started from.
+  await sql`DELETE FROM market_quotes WHERE symbol <> 'DXY'`;
+  await storeQuotes([quote("XAUUSD", 3640, "2026-12-01T14:05:00+08:00", "东方财富")], at("2026-12-01T14:05:00+08:00"));
+  await sql`DELETE FROM market_ticks WHERE ts >= ${at("2026-12-04T00:00:00+08:00")}`;
 });
 
 test("advisoriesForDay keeps one Beijing calendar day", async () => {

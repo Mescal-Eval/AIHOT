@@ -3,6 +3,7 @@
 // every half minute while the page is visible (shared pages carry no live prices); where the ratio
 // sits in its last year and the ETF shares come with the page, in the macro snapshot.
 import { useEffect, useState } from "react";
+import { beijingDate, beijingTime } from "@aihot/contracts/time";
 import type { MacroData } from "./Macro";
 
 interface Quote {
@@ -14,13 +15,18 @@ interface Quote {
   price: number;
   changePercent: number | null;
   delayed: boolean;
+  quoteAt: string;
 }
 
 const POLL_MS = 30_000;
+/** The ETFs and miners are polled every five minutes; a quote further behind the newest came from an earlier round. */
+const BEHIND_MS = 5 * 60_000;
 
 const pct = (value: number | null) => (value === null ? "—" : `${value > 0 ? "+" : ""}${value.toFixed(2)}%`);
 const tone = (value: number | null) => (value === null ? "text-ink-4" : value > 0 ? "text-up" : value < 0 ? "text-down" : "text-ink-3");
 const monthDay = (day: string) => day.slice(5).replace("-", "/");
+/** Beijing clock of a quote; another day's carries its date. */
+const quoteClock = (ms: number) => `${beijingDate(ms) === beijingDate(Date.now()) ? "" : `${beijingDate(ms).slice(5)} `}${beijingTime(ms)}`;
 
 export function Related({ data }: { data: MacroData | null }) {
   const [quotes, setQuotes] = useState<Quote[]>([]);
@@ -59,6 +65,13 @@ export function Related({ data }: { data: MacroData | null }) {
   const ratio = gold && silver ? gold.price / silver.price : (data?.ratio?.value ?? null);
   const etfs = quotes.filter((q) => q.role === "etf");
   const stocks = quotes.filter((q) => q.role === "stock");
+  // A quote the source refused leaves the older one in place: each block says when its prices are from,
+  // and one more than a poll behind the newest shows its own time.
+  const newest = (list: Quote[]) => (list.length ? Math.max(...list.map((q) => Date.parse(q.quoteAt))) : null);
+  const etfAt = newest(etfs);
+  const stockAt = newest(stocks);
+  const behind = (q: Quote, newestAt: number | null) => newestAt !== null && newestAt - Date.parse(q.quoteAt) > BEHIND_MS;
+  const clock = (q: Quote) => <span className="ml-1.5 text-[11px] tabular-nums text-ink-4">{quoteClock(Date.parse(q.quoteAt))}</span>;
   const moves = stocks.flatMap((q) => (q.changePercent === null ? [] : [q.changePercent]));
   const average = moves.length ? moves.reduce((a, b) => a + b, 0) / moves.length : null;
   if (ratio === null && !etfs.length && !stocks.length) return null;
@@ -88,7 +101,10 @@ export function Related({ data }: { data: MacroData | null }) {
         </div>
 
         <div>
-          <p className="mb-1 text-[12px] font-medium tracking-[0.08em] text-ink-4">黄金ETF <span className="font-normal tracking-normal">份额与申赎</span></p>
+          <p className="mb-1 flex flex-wrap items-baseline justify-between gap-x-3 text-[12px] font-medium tracking-[0.08em] text-ink-4">
+            <span>黄金ETF <span className="font-normal tracking-normal">份额与申赎</span></span>
+            {etfAt !== null && <span className="basis-full font-normal tracking-normal sm:basis-auto">报价截至 {quoteClock(etfAt)}</span>}
+          </p>
           {etfs.length ? (
             <ul className="divide-y divide-line-soft">
               {etfs.map((q) => {
@@ -96,7 +112,7 @@ export function Related({ data }: { data: MacroData | null }) {
                 return (
                   <li key={q.symbol} className="py-2 first:pt-0 last:pb-0">
                     <p className="flex items-baseline justify-between gap-3">
-                      <span className="text-[13px] text-ink-2">{q.name}</span>
+                      <span className="text-[13px] text-ink-2">{q.name}{behind(q, etfAt) && clock(q)}</span>
                       <span className="flex items-baseline gap-2 tabular-nums">
                         <span className="text-[15px] font-semibold text-ink">{q.price.toFixed(q.digits)}</span>
                         <span className={`text-[12.5px] ${tone(q.changePercent)}`}>{pct(q.changePercent)}</span>
@@ -117,16 +133,17 @@ export function Related({ data }: { data: MacroData | null }) {
       </div>
 
       <div className="mt-4 border-t border-line-soft pt-3">
-        <p className="mb-2 flex items-baseline justify-between gap-3">
+        <p className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3">
           <span className="text-[12px] font-medium tracking-[0.08em] text-ink-4">黄金股 <span className="font-normal tracking-normal">等权均值</span></span>
+          {stockAt !== null && <span className="order-last basis-full text-[12px] text-ink-4 sm:order-none sm:basis-auto">报价截至 {quoteClock(stockAt)}</span>}
           {average !== null && <span className={`text-[13px] font-medium tabular-nums ${tone(average)}`}>{pct(average)}（{moves.length} 只）</span>}
         </p>
         {stocks.length ? (
           // Phones: one name per row; wider screens: three columns.
-          <ul className="grid grid-cols-1 sm:grid-cols-3">
+          <ul className="grid grid-cols-1 gap-x-6 sm:grid-cols-3">
             {stocks.map((q) => (
               <li key={q.symbol} className="flex items-baseline justify-between gap-2 border-b border-line-soft py-1.5">
-                <span className="min-w-0 truncate text-[13px] text-ink-2">{q.name}{q.delayed && <span className="ml-1 text-[11px] text-ink-4">延迟</span>}</span>
+                <span className="min-w-0 truncate text-[13px] text-ink-2">{q.name}{q.delayed && <span className="ml-1 text-[11px] text-ink-4">延迟</span>}{behind(q, stockAt) && clock(q)}</span>
                 <span className="flex shrink-0 items-baseline gap-1.5 tabular-nums">
                   <span className="text-[14px] font-semibold text-ink">{q.price.toFixed(q.digits)}</span>
                   <span className={`w-[54px] text-right text-[12px] ${tone(q.changePercent)}`}>{pct(q.changePercent)}</span>

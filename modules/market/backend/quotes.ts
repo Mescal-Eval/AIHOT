@@ -5,7 +5,7 @@
 import { sql } from "@aihot/backend/db";
 import { beijingDate, beijingTime } from "@aihot/contracts/time";
 import { fetchEquityQuotes, fetchQuotes, type RoutedQuote } from "./providers/router.ts";
-import { EQUITY_SYMBOLS, SYMBOLS, TAPE_SYMBOL } from "./symbols.ts";
+import { EQUITY_SYMBOLS, SYMBOLS, TAPE_SYMBOL, isEquity, symbolDef } from "./symbols.ts";
 
 export interface PollResult {
   symbols: number;
@@ -13,11 +13,27 @@ export interface PollResult {
   stored: number;
 }
 
+type QuoteFetcher = (now: Date) => Promise<RoutedQuote[]>;
+
+/** What the minute poll must bring back: every followed symbol that is not on the slower equities poll. */
+const POLLED = SYMBOLS.filter((s) => !isEquity(s)).map((s) => s.key);
+
+/**
+ * A round the sources left short is not passed off as complete (a refused request is dropped by the
+ * fetcher): what arrived is already stored, and the run goes on record naming what did not.
+ */
+export function completeQuotes(wanted: ReadonlyArray<string>, got: ReadonlyArray<{ symbol: string }>): void {
+  const has = new Set(got.map((q) => q.symbol));
+  const missing = wanted.filter((key) => !has.has(key)).map((key) => symbolDef(key)?.name ?? key);
+  if (missing.length) throw new Error(`报价有 ${missing.length} 个品种没取到：${missing.join("、")}`);
+}
+
 /** One poll cycle: every followed symbol of the fast group, best source per symbol. */
-export async function pollQuotes(now = new Date()): Promise<PollResult> {
-  const routed = await fetchQuotes(now);
+export async function pollQuotes(now = new Date(), fetcher: QuoteFetcher = fetchQuotes): Promise<PollResult> {
+  const routed = await fetcher(now);
   const stored = await storeQuotes(routed, now);
-  return { symbols: SYMBOLS.length - EQUITY_SYMBOLS.length, fetched: routed.length, stored };
+  completeQuotes(POLLED, routed);
+  return { symbols: POLLED.length, fetched: routed.length, stored };
 }
 
 /**
@@ -31,10 +47,12 @@ export function asiaEquitiesOpen(now = new Date()): boolean {
   return weekday !== 0 && weekday !== 6 && clock >= "09:15" && clock <= "16:10";
 }
 
-export async function pollEquities(now = new Date()): Promise<PollResult> {
+export async function pollEquities(now = new Date(), fetcher: QuoteFetcher = fetchEquityQuotes): Promise<PollResult> {
   if (!asiaEquitiesOpen(now)) return { symbols: EQUITY_SYMBOLS.length, fetched: 0, stored: 0 };
-  const routed = await fetchEquityQuotes(now);
-  return { symbols: EQUITY_SYMBOLS.length, fetched: routed.length, stored: await storeQuotes(routed, now) };
+  const routed = await fetcher(now);
+  const stored = await storeQuotes(routed, now);
+  completeQuotes(EQUITY_SYMBOLS, routed);
+  return { symbols: EQUITY_SYMBOLS.length, fetched: routed.length, stored };
 }
 
 /** Upserts a routed quote set; an older quote never overwrites a newer one. Testable against the DB. */

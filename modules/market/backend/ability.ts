@@ -1,7 +1,7 @@
 // The module's Agent abilities: one Markdown answer each for "what is the market doing" and
 // "which key-point signals fired", served at /api/v1/agent/… and as MCP tools with the same text.
 import { SITE } from "@aihot/site";
-import { beijingStamp } from "@aihot/contracts/time";
+import { beijingDate, beijingStamp, beijingTime } from "@aihot/contracts/time";
 import { z } from "zod";
 import { latestQuotes, recentAdvisories, currentLevels, latestStance, latestTape, recentDrivers, type StanceRow, type TapeRow } from "./read.ts";
 import { macroSnapshot, type MacroSnapshot } from "./macro.ts";
@@ -11,14 +11,18 @@ const DISCLAIMER = "报价与关键点由规则自动计算，可能有延迟或
 
 const signed = (value: number, digits = 2) => `${value > 0 ? "+" : ""}${value.toFixed(digits)}`;
 
-function quoteText(q: { price: number; digits: number; changePercent: number | null; unit: string; delayed: boolean }): string {
-  const change = q.changePercent === null ? "" : `（${signed(q.changePercent)}%）`;
+/** When a quote was taken: the clock, with its day when that is not today (a weekend leaves Friday's quotes in place). */
+const quoteTakenAt = (quoteAt: Date) => (beijingDate(quoteAt) === beijingDate(new Date()) ? beijingTime(quoteAt) : beijingStamp(quoteAt));
+
+function quoteText(q: { price: number; digits: number; changePercent: number | null; unit: string; delayed: boolean }, takenAt?: string): string {
+  // The ETFs' and miners' quotes say when they are from: a source that refuses them leaves the older quote on show.
+  const notes = [q.changePercent === null ? "" : `${signed(q.changePercent)}%`, takenAt ? `${takenAt} 报价` : ""].filter(Boolean).join("，");
   const mark = q.delayed ? "〔延迟〕" : "";
-  return `${q.price.toFixed(q.digits)}${q.unit ? ` ${q.unit}` : ""}${change}${mark}`;
+  return `${q.price.toFixed(q.digits)}${q.unit ? ` ${q.unit}` : ""}${notes ? `（${notes}）` : ""}${mark}`;
 }
 
-function quoteLine(q: { name: string; price: number; digits: number; changePercent: number | null; unit: string; delayed: boolean }): string {
-  return `- ${q.name}：${quoteText(q)}`;
+function quoteLine(q: { name: string; price: number; digits: number; changePercent: number | null; unit: string; delayed: boolean }, takenAt?: string): string {
+  return `- ${q.name}：${quoteText(q, takenAt)}`;
 }
 
 /** 金银比、黄金ETF（含份额）与黄金股：金价旁边还有什么在交易。 */
@@ -34,11 +38,11 @@ function relatedLines(macro: MacroSnapshot, quotes: Awaited<ReturnType<typeof la
     lines.push("", "### 黄金ETF与黄金股", "");
     for (const q of etfs) {
       const flow = macro.etfs.find((e) => e.symbol === q.symbol);
-      lines.push(`- ${q.name}：${quoteText(q)}${flow ? `；份额 ${flow.shares.toFixed(2)} 亿份${flow.changePercent !== null ? `（${flow.day} 较 ${flow.previousDay} ${signed(flow.changePercent)}%）` : ""}` : ""}`);
+      lines.push(`- ${q.name}：${quoteText(q, quoteTakenAt(q.quoteAt))}${flow ? `；份额 ${flow.shares.toFixed(2)} 亿份${flow.changePercent !== null ? `（${flow.day} 较 ${flow.previousDay} ${signed(flow.changePercent)}%）` : ""}` : ""}`);
     }
     const moves = stocks.flatMap((q) => (q.changePercent === null ? [] : [q.changePercent]));
     if (moves.length) lines.push(`- 黄金股等权均值：${signed(moves.reduce((a, b) => a + b, 0) / moves.length)}%（${moves.length} 只）`);
-    for (const q of stocks) lines.push(quoteLine(q));
+    for (const q of stocks) lines.push(quoteLine(q, quoteTakenAt(q.quoteAt)));
   }
   return lines;
 }
