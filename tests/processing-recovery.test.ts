@@ -8,7 +8,7 @@ import { closeDb, sql } from "@aihot/backend/db";
 import { groupArticle } from "@aihot/backend/events/group";
 import { upsertMaterial } from "@aihot/backend/content/materials";
 import { rerun } from "@aihot/backend/admin/content";
-import { processArticle, queueProcessing, registerContentJobs, sweepUnprocessed } from "@aihot/backend/jobs/content";
+import { processArticle, queueProcessing, registerContentJobs, requeueFailed, sweepUnprocessed } from "@aihot/backend/jobs/content";
 import { enqueue, getBoss, QUEUES, stopBoss } from "@aihot/backend/jobs/queue";
 import { recoverStaleWork, releaseReceipt } from "@aihot/backend/operations/recover";
 import { ReceiptUnknownError } from "@aihot/backend/providers/receipts";
@@ -17,6 +17,7 @@ const T = tag();
 const SOURCE = `recovery-${T}`;
 let original = true;
 let refuseScore = true;
+let refuseContent = false;
 const calls: string[] = [];
 let heldFailure: { input: string; asked: ReturnType<typeof gate<void>>; release: ReturnType<typeof gate<void>> } | null = null;
 const provider = await stub(async (_hit, request) => {
@@ -27,6 +28,10 @@ const provider = await stub(async (_hit, request) => {
   }
   const step = analysisStep(request.body);
   calls.push(step);
+  // The provider's safety filter declines the material (Zhipu 1301): a refusal every retry would meet.
+  if (refuseContent) {
+    return new Reply(400, { contentFilter: [{ level: 1, role: "user" }], error: { code: "1301", message: "系统检测到输入或生成内容可能包含不安全或敏感内容，请您避免输入易产生敏感内容的提示语" } });
+  }
   if (step === "score" && refuseScore) {
     refuseScore = false;
     return new Reply(503, { error: "temporary outage" });
@@ -225,4 +230,25 @@ test("historical analysis queues a free identity confirmation behind live news",
   assert.equal(provider.hits(), hits, "historical grouping calls no model");
   const [a] = await sql`SELECT grouping_status FROM articles WHERE id=${id}`;
   assert.equal(a!.grouping_status, "complete");
+});
+
+// A provider content-filter refusal (1301) would meet every retry too: the article is abandoned at
+// once, and neither the sweep nor the admin's bulk re-queue pays for the same refusal again.
+test("a content-filter refusal is abandoned at once and stays abandoned", async () => {
+  refuseContent = true;
+  const id = await article("sensitive");
+  assert.equal((await processArticle(id)).state, "abandoned");
+  const [row] = await sql`SELECT processing_state, processing_attempts, processing_error, processing_retry_at FROM articles WHERE id=${id}`;
+  assert.equal(row!.processing_state, "abandoned");
+  assert.equal(row!.processing_attempts, 1);
+  assert.equal(row!.processing_retry_at, null);
+  assert.match(row!.processing_error, /1301/);
+  refuseContent = false;
+  // The sweep queues 'new' articles only, and the bulk re-queue is for 'failed' ones; the decision stands.
+  await sweepUnprocessed();
+  const [row2] = await sql`SELECT processing_state FROM articles WHERE id=${id}`;
+  assert.equal(row2!.processing_state, "abandoned");
+  await requeueFailed(null);
+  const [row3] = await sql`SELECT processing_state FROM articles WHERE id=${id}`;
+  assert.equal(row3!.processing_state, "abandoned");
 });

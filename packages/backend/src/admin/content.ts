@@ -107,11 +107,12 @@ export async function previewPublicationDateCorrection(id: string, publishedAt: 
 }
 
 /**
- * Processing has ended: judged or skipped, and grouped where the pipeline groups such material. A
- * running processor's result is still bound to this revision, so news waits for it.
+ * Processing has ended: judged or skipped (abandoned too — the provider's content filter refused it,
+ * on purpose unretried), and grouped where the pipeline groups such material. A running processor's
+ * result is still bound to this revision, so news waits for it.
  */
 async function processingSettled(tx: Tx, a: PublicationDateMaterial): Promise<boolean> {
-  if (!["analyzed", "blocked", "skipped"].includes(a.processing_state)) return false;
+  if (!["analyzed", "blocked", "skipped", "abandoned"].includes(a.processing_state)) return false;
   if (a.grouping_status === "complete") return true;
   const [analysis] = await tx<{ relevance: string | null }[]>`SELECT relevance FROM analyses
     WHERE article_id=${a.id} AND input_revision=${a.revision} ORDER BY id DESC LIMIT 1`;

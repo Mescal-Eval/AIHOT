@@ -2,15 +2,16 @@
 // Every article reaches the queues through queueProcessing, which records when it was queued. A failed
 // step records when to try again, and the sweep (content.sweep) is the timer that queues it then; it
 // also queues articles whose job was never created or has waited half an hour. A provider outage makes
-// an article wait and retry with backoff; only a permanent refusal or exhausted retries end in
-// "failed", which the admin re-queues in bulk.
+// an article wait and retry with backoff; a refusal the provider's content filter would repeat ends in
+// "abandoned" at once; other permanent refusals or exhausted retries end in "failed", which the admin
+// re-queues in bulk.
 import type { PgBoss } from "pg-boss";
 import { sql, type Db } from "../db.ts";
 import { extractArticleBody, pageFetchable } from "../content/extract.ts";
 import { analyzeArticle } from "../editorial/analyze.ts";
 import { isHistorical } from "../content/materials.ts";
 import { publishArticle } from "../publication/publish.ts";
-import { BudgetExceededError, failedReceiptId, failureKind } from "../providers/receipts.ts";
+import { BudgetExceededError, failedReceiptId, failureKind, providerContentRefused } from "../providers/receipts.ts";
 import { editorialPolicy } from "../modules.ts";
 import { readsWhole } from "../sources/uses.ts";
 import { enqueue, QUEUES, shutdownSignal, work } from "./queue.ts";
@@ -188,6 +189,14 @@ async function afterFailure(articleId: string, revision: number, error: unknown)
   const [a] = await sql<{ processing_attempts: number }[]>`SELECT processing_attempts FROM articles WHERE id = ${articleId} AND revision = ${revision}`;
   if (!a) return { state: "stale" };
   const attempts = a.processing_attempts + 1;
+  // The provider's safety filter declines this material and would decline every retry too: give up at
+  // once. Deliberately not "failed" — the stuck-content alert counts that one and the admin's bulk
+  // re-queue would only pay for the same refusal again. A per-article re-evaluation can still override.
+  if (providerContentRefused(error)) {
+    await sql`UPDATE articles SET processing_state = 'abandoned', processing_error = ${message}, processing_attempts = ${attempts},
+                processing_retry_at = NULL, processing_queued_at = NULL WHERE id = ${articleId} AND revision = ${revision}`;
+    return { state: "abandoned" };
+  }
   const refused = kind === "refused";
   const exhausted = attempts > RETRY_MINUTES.length || (kind === "unusable" && attempts >= MAX_OUTPUT_FAILURES);
   if (refused || exhausted) {
@@ -292,7 +301,8 @@ export const failureGroupSql = (column = "processing_error") =>
 
 /**
  * Admin: failed articles of the last 30 days back into processing, all or one failure group. The
- * first ones are queued now; the sweep picks up the rest within minutes.
+ * first ones are queued now; the sweep picks up the rest within minutes. Abandoned articles (the
+ * content filter refused them) are left alone; a per-article re-evaluation overrides that decision.
  */
 export async function requeueFailed(group: string | null): Promise<{ requeued: number }> {
   const rows = await sql<{ id: string }[]>`

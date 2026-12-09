@@ -65,6 +65,13 @@ test("an outage is announced once, repeated hourly, and closed with one recovery
     assert.deepEqual(stuck(r.sent), ["content.process:recovered"]);
     r = await checkAlerts(t0 + 80 * 60_000);
     assert.deepEqual(stuck(r.sent), []);
+
+    // An article the provider's content filter refused is abandoned on purpose: given up is not stuck.
+    await upsertMaterial({ sourceId: SOURCE, url: `https://example.com/${T}-abandoned`, title: "refused by the filter", bodyStatus: "none", via: "fetch" });
+    await sql`UPDATE articles SET processing_state = 'abandoned', discovered_at = now() - interval '1 hour', processing_error = ${'llm HTTP 400: {"code":"1301","message":"敏感内容"}'}
+      WHERE url = ${`https://example.com/${T}-abandoned`}`;
+    r = await checkAlerts(t0 + 90 * 60_000);
+    assert.deepEqual(stuck(r.sent), [], "an abandoned article does not reopen the stuck alert");
   } finally {
     process.env.COLLECT_ENABLED = "false";
     process.env.MODEL_CALLS_ENABLED = "false";
