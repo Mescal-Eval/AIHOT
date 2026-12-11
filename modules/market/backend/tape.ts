@@ -14,6 +14,7 @@
 // poll keeps running when the K-line source is down — only the volume confirmation waits on bars.
 import { sql } from "@aihot/backend/db";
 import { beijingTime } from "@aihot/contracts/time";
+import { buildBars5m } from "./bar5m.ts";
 import { intradayCandles } from "./candles.ts";
 import { announce, type AdvisoryContext } from "./evaluate.ts";
 import { recentEvents, type MacroEvent } from "./macro.ts";
@@ -343,6 +344,8 @@ async function currentJump(symbol: string): Promise<TapeJump | null> {
  * tape: nothing is stored, and the page keeps showing the last reading with its own time.
  */
 export async function runTape(now = new Date()): Promise<TapeResult> {
+  // The research series rebuilds whatever the minute quotes hold, whether the quote is fresh or not.
+  await buildBars5m(now);
   const still = { read: false, fired: false };
   const [[quote], ticks, bars, volumeBars] = await Promise.all([
     sql<{ price: number; change_percent: number | null; quote_at: Date }[]>`

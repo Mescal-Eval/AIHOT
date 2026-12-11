@@ -10,12 +10,13 @@ import { closeDb } from "@aihot/backend/db";
 import { installModules, serverModules } from "@aihot/backend/modules";
 import { addDays, beijingMidnight } from "@aihot/contracts/time";
 import { stub } from "../../../tests/setup.ts";
+import { buildBars5m } from "../backend/bar5m.ts";
 import { pollEquities, pollQuotes, storeQuotes } from "../backend/quotes.ts";
 import { evaluate, twinFired } from "../backend/evaluate.ts";
 import { goldMarketBackground } from "../backend/score-context.ts";
 import { dayReport, lastClosedBar, latestQuotes, advisoriesForDay, currentLevels, latestTape, recentDrivers, storedDaySnapshot } from "../backend/read.ts";
 import { dailyCandles, intradayCandles, refreshDaily, refreshIntraday } from "../backend/candles.ts";
-import { catchUpDaily, snapshotIndicators } from "../backend/daily.ts";
+import { catchUpDaily, runDaily, snapshotIndicators } from "../backend/daily.ts";
 import { keyLevels } from "../backend/levels.ts";
 import { CANDLE_SYMBOLS, EQUITY_SYMBOLS, SYMBOLS, isEquity, symbolDef } from "../backend/symbols.ts";
 import { runTape } from "../backend/tape.ts";
@@ -281,6 +282,8 @@ test("a K-line request the source refuses costs only itself; a day's snapshot ta
   };
   const storedBars = async (symbol: string, bar: string) =>
     (await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM market_candles WHERE symbol = ${symbol} AND bar = ${bar} AND source_name = ${mine}`)[0]!.n;
+  // The shares fetcher the catch-up checks answer without a figure: no rows, no retries to assert.
+  const sharesNone = async () => null;
   const stale = async () =>
     (await sql<{ symbol: string }[]>`SELECT symbol FROM market_indicators WHERE day = ${day} AND daily_stale ORDER BY symbol`).map((r) => r.symbol);
   try {
@@ -305,21 +308,48 @@ test("a K-line request the source refuses costs only itself; a day's snapshot ta
     for (const symbol of CANDLE_SYMBOLS) await snapshotIndicators(symbol, day, round.missed.some((m) => m.symbol === symbol));
     assert.deepEqual(await stale(), ["AU0"]);
     // Still refused: the catch-up names it and leaves the marker.
-    await assert.rejects(catchUpDaily(morning, source), /K 线有 1 项没取到：AU0\/1d/);
+    await assert.rejects(catchUpDaily(morning, source, sharesNone), /K 线有 1 项没取到：AU0\/1d/);
     assert.deepEqual(await stale(), ["AU0"]);
     // The day's bar arrives: the snapshot is taken again off it, and nothing is owed afterwards.
     refused.clear();
     depth = 41;
     const before = (await storedDaySnapshot("AU0", day))!.levels as { reference: number };
-    assert.deepEqual(await catchUpDaily(morning, source), { caughtUp: ["AU0"] });
+    assert.deepEqual(await catchUpDaily(morning, source, sharesNone), { caughtUp: ["AU0"], sharesCaughtUp: [] });
     assert.deepEqual(await stale(), []);
     const levels = keyLevels("AU0", day, await dailyCandles("AU0"), symbolDef("AU0")!.roundStep) as { reference: number } | null;
     assert.notEqual(levels!.reference, before.reference, "the replaced snapshot reads the new bar");
     assert.deepEqual((await storedDaySnapshot("AU0", day))!.levels, JSON.parse(JSON.stringify(levels)));
-    assert.deepEqual(await catchUpDaily(morning, source), { caughtUp: [] });
+    assert.deepEqual(await catchUpDaily(morning, source, sharesNone), { caughtUp: [], sharesCaughtUp: [] });
   } finally {
     await sql`DELETE FROM market_candles WHERE source_name = ${mine}`;
     await sql`DELETE FROM market_indicators WHERE day = ${day}`;
+  }
+});
+
+// 12-10 live: the 07:00 bars came in but the shares fetch was refused, and the whole day used to fail
+// with it — the shares row was lost for good, because nothing retried it.
+test("a shares fetch the source refuses is owed and retried by the catch-up job, not a failed day", async () => {
+  const day = "2026-12-10";
+  const at = new Date(`${day}T07:05:00+08:00`);
+  const emptySource: NonNullable<Parameters<typeof refreshIntraday>[0]> = async () => [];
+  const refusingShares = async () => { throw new Error("fetch failed"); };
+  const workingShares = async (symbol: string) => (symbol === "159934" ? 4_035_008_992 : 11_279_840_768);
+  try {
+    await sql`DELETE FROM market_macro WHERE series LIKE 'etf_shares%' AND day = ${day}`;
+    // The bars arrive, the shares do not: the run names the owed funds instead of failing.
+    const result = await runDaily(at, emptySource, refusingShares);
+    assert.deepEqual(result.sharesOwed, ["518880", "159934"]);
+    assert.deepEqual(result.etfShares, []);
+    // The catch-up fills the day's missing rows once the source answers, and has nothing left after that.
+    assert.deepEqual(await catchUpDaily(at, emptySource, workingShares), { caughtUp: [], sharesCaughtUp: ["518880", "159934"] });
+    const rows = await sql<{ series: string; day: string; value: string }[]>`
+      SELECT series, day::text AS day, round(value, 6)::text AS value FROM market_macro WHERE series LIKE 'etf_shares%' AND day = ${day} ORDER BY series`;
+    assert.deepEqual(rows.map((r) => [r.series, r.day, Number(r.value)]), [
+      ["etf_shares_159934", day, 40.3501], ["etf_shares_518880", day, 112.7984],
+    ]);
+    assert.deepEqual(await catchUpDaily(at, emptySource, workingShares), { caughtUp: [], sharesCaughtUp: [] });
+  } finally {
+    await sql`DELETE FROM market_macro WHERE series LIKE 'etf_shares%' AND day = ${day}`;
   }
 });
 
@@ -328,10 +358,38 @@ test("retention prunes old intraday bars and dead sentiment", async () => {
     INSERT INTO market_candles (symbol, bar, ts, open, high, low, close, source_name)
     VALUES ('GC', '1m', '2020-01-01T08:00:00+08:00', 1, 1, 1, 1, '东方财富')
     ON CONFLICT (symbol, bar, ts) DO NOTHING`;
+  await sql`INSERT INTO market_ticks (symbol, ts, price) VALUES ('XAUUSD', now() - interval '31 days', 1), ('XAUUSD', now() - interval '29 days', 2) ON CONFLICT DO NOTHING`;
   const result = await marketServer.retention!(new Date()) as Record<string, number>;
   assert.ok(result.marketCandlesDeleted >= 1);
+  assert.ok(result.marketTicksDeleted >= 1, "minute quotes older than 30 days are pruned");
   const [left] = await sql<{ n: number }[]>`SELECT count(*) AS n FROM market_candles WHERE bar = '1m' AND ts < now() - interval '7 days'`;
   assert.equal(left!.n, 0);
+  const [ticks] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM market_ticks WHERE ts < now() - interval '30 days'`;
+  assert.equal(ticks!.n, 0);
+});
+
+// The research series: minute quotes become 5-minute bars the free source cannot supply, and a
+// bucket rebuilt after a late quote lands keeps the same single row.
+test("the self-built 5m bars rebuild their buckets from the minute quotes", async () => {
+  const t = (minute: number) => new Date(Date.UTC(2026, 11, 4, 6, minute)); // Beijing 14:0m
+  await sql`INSERT INTO market_ticks (symbol, ts, price) VALUES ('XAUUSD', ${t(1)}, 3601), ('XAUUSD', ${t(3)}, 3604), ('XAUUSD', ${t(7)}, 3598), ('XAUUSD', ${t(8)}, 3600) ON CONFLICT DO NOTHING`;
+  try {
+    await buildBars5m(new Date(Date.UTC(2026, 11, 4, 6, 9))); // covers the 14:00 and 14:05 buckets
+    const bars = await sql<{ ts: Date; open: string; high: string; low: string; close: string; ticks: number }[]>`
+      SELECT ts, open, high, low, close, ticks FROM market_bar5m WHERE symbol = 'XAUUSD' AND ts >= ${t(0)} ORDER BY ts`;
+    assert.deepEqual(bars.map((b) => [b.ts.toISOString(), Number(b.open), Number(b.high), Number(b.low), Number(b.close), b.ticks]), [
+      [t(0).toISOString(), 3601, 3604, 3601, 3604, 2],
+      [t(5).toISOString(), 3598, 3600, 3598, 3600, 2],
+    ]);
+    // Rebuilding stays one row per bucket, and a bucket without quotes never appears.
+    await buildBars5m(new Date(Date.UTC(2026, 11, 4, 6, 9)));
+    assert.equal((await sql`SELECT count(*)::int AS n FROM market_bar5m WHERE symbol = 'XAUUSD' AND ts >= ${t(0)}`)[0]!.n, 2);
+    await buildBars5m(new Date(Date.UTC(2026, 11, 4, 6, 24))); // the 14:20 bucket has no quotes
+    assert.equal((await sql`SELECT count(*)::int AS n FROM market_bar5m WHERE symbol = 'XAUUSD' AND ts >= ${t(20)}`)[0]!.n, 0);
+  } finally {
+    await sql`DELETE FROM market_ticks WHERE ts >= ${t(0)}`;
+    await sql`DELETE FROM market_bar5m WHERE symbol = 'XAUUSD'`;
+  }
 });
 
 test("recentDrivers counts only public selected news, newest first", async () => {

@@ -193,7 +193,7 @@ export function goldSilverRatio(
 }
 
 /** Series key of an ETF's shares outstanding in market_macro (value in 亿份). */
-const ETF_SERIES = (symbol: string) => `etf_shares_${symbol}`;
+export const ETF_SERIES = (symbol: string) => `etf_shares_${symbol}`;
 
 export interface EtfFlowView {
   symbol: string;
@@ -206,17 +206,29 @@ export interface EtfFlowView {
   changePercent: number | null;
 }
 
-/** The daily job's flow snapshot: each tracked ETF's shares outstanding, stored under the Beijing day. */
-export async function snapshotEtfShares(now = new Date()): Promise<string[]> {
+/** The daily job's flow snapshot: each tracked ETF's shares outstanding, stored under the Beijing day.
+ * A fetch the source refuses is owed, not thrown — the catch-up job retries the day's missing rows. */
+export async function snapshotEtfShares(now = new Date(), fetcher: typeof fetchEastShares = fetchEastShares): Promise<{ done: string[]; missed: string[] }> {
   const day = beijingDate(now.toISOString());
   const done: string[] = [];
+  const missed: string[] = [];
   for (const def of ETF_SYMBOLS) {
-    const shares = await fetchEastShares(def.key);
-    if (shares === null) continue;
-    await storeSeries(ETF_SERIES(def.key), [{ day, value: shares / 1e8 }], "东方财富");
-    done.push(def.key);
+    try {
+      if (await snapshotEtfSharesFor(def.key, day, fetcher)) done.push(def.key);
+      else missed.push(def.key);
+    } catch {
+      missed.push(def.key);
+    }
   }
-  return done;
+  return { done, missed };
+}
+
+/** One ETF's shares into its series for the day; false when the source answers without a figure. */
+export async function snapshotEtfSharesFor(symbol: string, day: string, fetcher: typeof fetchEastShares = fetchEastShares): Promise<boolean> {
+  const shares = await fetcher(symbol);
+  if (shares === null) return false;
+  await storeSeries(ETF_SERIES(symbol), [{ day, value: shares / 1e8 }], "东方财富");
+  return true;
 }
 
 function interpretEtf(points: MacroPoint[], def: { key: string; name: string }): EtfFlowView | null {

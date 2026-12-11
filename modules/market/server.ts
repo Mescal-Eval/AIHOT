@@ -69,8 +69,9 @@ export const marketServer = defineServerModule({
     const oneMinute = await sql`DELETE FROM market_candles WHERE bar = '1m' AND ts < now() - interval '7 days' RETURNING 1`;
     const fiveMinute = await sql`DELETE FROM market_candles WHERE bar = '5m' AND ts < now() - interval '90 days' RETURNING 1`;
     const advisories = await sql`DELETE FROM market_advisories WHERE occurred_at < now() - interval '180 days' RETURNING 1`;
-    // The tape reads the last hour and a few minutes off the minute quotes; the rest is history nobody reads.
-    const ticks = await sql`DELETE FROM market_ticks WHERE ts < now() - interval '2 days' RETURNING 1`;
+    // The tape reads the last hour off the minute quotes; the 30 days of them are the raw material
+    // the self-built 5-minute bars (market_bar5m) and the short-term statistics are built from.
+    const ticks = await sql`DELETE FROM market_ticks WHERE ts < now() - interval '30 days' RETURNING 1`;
     // Sentiment rows for articles that are no longer public must not keep feeding the stance.
     const sentiment = await sql`
       DELETE FROM market_sentiment m
