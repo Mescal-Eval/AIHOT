@@ -8,7 +8,7 @@ import { audit, Conflict } from "../audit.ts";
 import { sql } from "../db.ts";
 import { resumeAfterRelease } from "../jobs/content.ts";
 import { sweepUngrouped } from "../jobs/events.ts";
-import { retryReleasedReceiptJobs } from "../jobs/queue.ts";
+import { failAbandonedCronJobs, getBoss, retryReleasedReceiptJobs } from "../jobs/queue.ts";
 import { closeInterruptedRuns } from "../jobs/runs.ts";
 import { markStaleDeliveries } from "../notify/deliver.ts";
 import { awaitingRelease, markStalePendingReceipts, releaseUnknownReceipt } from "../providers/receipts.ts";
@@ -61,5 +61,7 @@ export async function autoReleaseUnknownReceipts(now = Date.now()) {
 
 /** ops.recover, every 10 minutes. */
 export async function recoverStaleWork() {
-  return { runs: await closeInterruptedRuns(), receipts: await markStalePendingReceipts(), released: await autoReleaseUnknownReceipts(), jobs: await retryReleasedReceiptJobs(), grouping: await sweepUngrouped(), deliveries: await markStaleDeliveries() };
+  const runs = await closeInterruptedRuns();
+  const abandoned = await failAbandonedCronJobs(await getBoss(), runs.cronJobs);
+  return { runs, abandoned, receipts: await markStalePendingReceipts(), released: await autoReleaseUnknownReceipts(), jobs: await retryReleasedReceiptJobs(), grouping: await sweepUngrouped(), deliveries: await markStaleDeliveries() };
 }

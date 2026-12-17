@@ -1,5 +1,8 @@
 // A run belongs to the OS process that started it, not to whichever worker happens to restart next.
-// Birth identity distinguishes reused PIDs. Recovery only closes records; it never repeats work.
+// Birth identity distinguishes reused PIDs. Recovery only closes records; it never repeats work itself.
+// The queue job an interrupted run was executing is reported with the record: a cron queue runs one
+// job at a time, so the caller hands that job back to pg-boss (failAbandonedCronJobs) instead of
+// leaving its queue waiting for the job to expire an hour later.
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { hostname } from "node:os";
@@ -62,17 +65,20 @@ export function runOwner(): Promise<RunOwner> {
   return owner ??= processBirth(process.pid).then(birth => ({ host: hostname(), platform: process.platform, pid: process.pid, birth: birth ?? null }));
 }
 
+/** The queue job an interrupted run was executing, as recordRun wrote it. */
+export interface InterruptedCronJob { job: string; id: string }
+
 /** No age threshold: a live API, CLI or host task keeps its runs even across a worker restart. */
-export async function closeInterruptedRuns(): Promise<{ jobs: number; fetches: number }> {
+export async function closeInterruptedRuns(): Promise<{ jobs: number; fetches: number; cronJobs: InterruptedCronJob[] }> {
   const local = await runOwner();
-  if (!local.birth) return { jobs: 0, fetches: 0 };
+  if (!local.birth) return { jobs: 0, fetches: 0, cronJobs: [] };
   const owners = await sql<{ owner: RunOwner }[]>`
     SELECT DISTINCT detail->'owner' AS owner FROM (
       SELECT detail FROM job_runs WHERE status = 'running'
       UNION ALL SELECT detail FROM fetch_runs WHERE status = 'running'
     ) r WHERE detail->'owner'->>'host' = ${local.host} AND detail->'owner'->>'platform' = ${local.platform}
       AND detail->'owner'->>'birth' IS NOT NULL`;
-  const result = { jobs: 0, fetches: 0 };
+  const result = { jobs: 0, fetches: 0, cronJobs: [] as InterruptedCronJob[] };
   for (const { owner } of owners) {
     const birth = await processBirth(owner.pid);
     if (birth === undefined || birth === owner.birth) continue;
@@ -84,6 +90,7 @@ export async function closeInterruptedRuns(): Promise<{ jobs: number; fetches: n
           const [after] = await tx`UPDATE ${tx(table)} SET status = 'skipped', finished_at = now(), error = ${reason}
             WHERE id = ${before.id} AND status = 'running' RETURNING *`;
           await audit("ops.recover", "run.interrupted", `${table}:${before.id}`, reason, before, after, { db: tx });
+          if (table === "job_runs" && typeof before.detail?.jobId === "string") result.cronJobs.push({ job: before.job, id: before.detail.jobId });
         }
         result[table === "job_runs" ? "jobs" : "fetches"] += rows.length;
       }

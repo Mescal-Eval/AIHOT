@@ -9,7 +9,7 @@ import { shutdownSignal } from "../lib/shutdown.ts";
 import { failureKind } from "../providers/receipts.ts";
 import { logError } from "../lib/log-error.ts";
 import { serverModules, type ModuleQueue } from "../modules.ts";
-import { runOwner } from "./runs.ts";
+import { runOwner, type InterruptedCronJob } from "./runs.ts";
 export { shutdownSignal } from "../lib/shutdown.ts";
 
 let boss: PgBoss | null = null;
@@ -164,6 +164,27 @@ export async function retryReleasedReceiptJobs(): Promise<number> {
   });
 }
 
+/**
+ * A cron queue runs one job at a time, so a job a stopped process left active holds its queue until
+ * pg-boss expires it (an hour). Failing it now does what that expiry would: the queue's retry policy
+ * and the next slot take over. Only a job still active was left behind; one pg-boss already failed
+ * (a graceful stop, an expiry) is retried on its own.
+ */
+export async function failAbandonedCronJobs(boss: PgBoss, jobs: readonly InterruptedCronJob[]): Promise<string[]> {
+  if (!jobs.length) return [];
+  return sql.begin(async (tx) => {
+    const failed: string[] = [];
+    for (const { job, id } of jobs) {
+      const queue = `cron.${job}`;
+      const [stuck] = await tx`SELECT 1 FROM pgboss.job WHERE name = ${queue} AND id = ${id} AND state = 'active' FOR UPDATE`;
+      if (!stuck) continue;
+      await boss.fail(queue, id, { message: "the worker exited before the run finished" }, { db: queueDb(tx) });
+      failed.push(job);
+    }
+    return failed;
+  });
+}
+
 /** The worker's handler for one queue (jobs/*.ts), called with each job's data. */
 export async function work<Q extends QueueName>(boss: PgBoss, name: Q, options: WorkOptions, handler: (data: JobData[Q]) => Promise<unknown>): Promise<void> {
   await ensureQueue(name);
@@ -183,8 +204,9 @@ export async function workModuleQueues(boss: PgBoss): Promise<void> {
 
 // Scheduled task bookkeeping: every run leaves a row, so operators see the latest result.
 
-export async function recordRun<T>(job: string, fn: () => Promise<T>): Promise<T> {
-  const [row] = await sql<{ id: number }[]>`INSERT INTO job_runs (job, detail) VALUES (${job}, ${sql.json({ owner: await runOwner() })}) RETURNING id`;
+/** `jobId` is the queue job the run executes, so recovery can hand a run a stopped process left back to pg-boss. */
+export async function recordRun<T>(job: string, fn: () => Promise<T>, jobId?: string): Promise<T> {
+  const [row] = await sql<{ id: number }[]>`INSERT INTO job_runs (job, detail) VALUES (${job}, ${sql.json({ owner: await runOwner(), ...(jobId ? { jobId } : {}) })}) RETURNING id`;
   try {
     const result = await fn();
     const detail = result && typeof result === "object" && !Array.isArray(result) ? result : { result };

@@ -4,8 +4,10 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import http from "node:http";
 import { after, test } from "node:test";
+import type { PgBoss } from "pg-boss";
 import { config } from "@aihot/backend/config";
-import { getBoss, enqueue, QUEUES, recordRun, stopBoss } from "@aihot/backend/jobs/queue";
+import { failAbandonedCronJobs, getBoss, enqueue, QUEUES, recordRun, stopBoss } from "@aihot/backend/jobs/queue";
+import { recoverStaleWork } from "@aihot/backend/operations/recover";
 
 import { closeDb, sql } from "@aihot/backend/db";
 import { closeInterruptedRuns, runOwner } from "@aihot/backend/jobs/runs";
@@ -77,7 +79,7 @@ test("recovery closes a killed process's runs, preserves live and foreign owners
     const [unknown] = await sql`INSERT INTO job_runs(job) VALUES(${id + "-unknown"}) RETURNING id`;
     const [reused] = await sql`INSERT INTO job_runs(job,detail) VALUES(${id + "-reused"},${sql.json({ owner: { ...owner, birth: "previous-process" } })}) RETURNING id`;
     const [finished] = await sql`INSERT INTO job_runs(job,status,finished_at,detail) VALUES(${id + "-done"},'ok',now(),${sql.json(running!.detail)}) RETURNING id`;
-    assert.deepEqual(await closeInterruptedRuns(), { jobs: 2, fetches: 1 });
+    assert.deepEqual(await closeInterruptedRuns(), { jobs: 2, fetches: 1, cronJobs: [] });
     for (const table of ["job_runs", "fetch_runs"]) {
       const rows = await sql`SELECT * FROM ${sql(table)} WHERE ${table === "job_runs" ? sql`job = ${id}` : sql`source_id = ${id}`}`;
       assert.equal(rows[0]!.status, "skipped");
@@ -90,7 +92,7 @@ test("recovery closes a killed process's runs, preserves live and foreign owners
     }
     const unchanged = await sql`SELECT id,status FROM job_runs WHERE id IN ${sql([foreign!.id,unknown!.id,reused!.id,finished!.id])} ORDER BY id`;
     assert.deepEqual(unchanged.map(row => row.status), ["running", "running", "skipped", "ok"]);
-    assert.deepEqual(await closeInterruptedRuns(), { jobs: 0, fetches: 0 });
+    assert.deepEqual(await closeInterruptedRuns(), { jobs: 0, fetches: 0, cronJobs: [] });
   } finally {
     if (child.exitCode === null && child.signalCode === null) { const exit = once(child,"exit"); child.kill("SIGKILL"); await exit; }
     server.closeAllConnections();
@@ -131,4 +133,61 @@ test('ordinary clients leave timer dispatch to the designated worker', async () 
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   assert.equal((await sql`SELECT count(*)::int AS count FROM pgboss.job WHERE name='ownership.target'`)[0]!.count, 1);
+});
+
+// A cron queue runs one job at a time: the job a killed worker left active would hold the queue until
+// pg-boss expired it an hour later.
+test("recovery hands the cron job a killed process left active back to its queue", { skip: !["linux", "darwin"].includes(process.platform) }, async () => {
+  const job = `abandoned-${tag()}`;
+  const queue = `cron.${job}`;
+  const boss = await getBoss();
+  await boss.createQueue(queue, { policy: "singleton", retryLimit: 1, expireInSeconds: 3600 });
+  const script = `
+    import { getBoss, recordRun } from '@aihot/backend/jobs/queue';
+    const [queue, job] = process.argv.slice(1);
+    const boss = await getBoss();
+    await boss.work(queue, { pollingIntervalSeconds: 1 }, async ([held]) => { process.send('started'); return recordRun(job, () => new Promise(() => {}), held.id); });
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script, queue, job], { env: { ...process.env, TZ: "UTC" }, stdio: ["ignore", "pipe", "pipe", "ipc"] });
+  let stderr = "";
+  child.stderr!.on("data", data => { stderr += data; });
+  let watching: PgBoss | undefined;
+  try {
+    const held = await boss.send(queue, {});
+    const queued = await boss.send(queue, {});
+    await Promise.race([once(child, "message"), once(child, "exit").then(() => { throw new Error(`owner child exited: ${stderr}`); })]);
+    while (!(await sql`SELECT 1 FROM job_runs WHERE job = ${job}`)[0]) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal((await sql`SELECT state FROM pgboss.job WHERE id = ${held}`)[0]!.state, "active");
+    const exit = once(child, "exit");
+    child.kill("SIGKILL");
+    await exit;
+    const recovered = await recoverStaleWork();
+    assert.deepEqual(recovered.runs, { jobs: 1, fetches: 0, cronJobs: [{ job, id: held }] });
+    assert.deepEqual(recovered.abandoned, [job]);
+    assert.equal((await sql`SELECT status FROM job_runs WHERE job = ${job}`)[0]!.status, "skipped");
+    assert.equal((await sql`SELECT state FROM pgboss.job WHERE id = ${held}`)[0]!.state, "retry", "the job goes to the queue's retry policy, as after an expiry");
+    // What pg-boss already took back (a graceful stop, an expiry) is not failed again.
+    assert.deepEqual(await failAbandonedCronJobs(boss, recovered.runs.cronJobs), []);
+    assert.equal((await sql`SELECT state FROM pgboss.job WHERE id = ${held}`)[0]!.state, "retry");
+    // The queue runs again: the same job is retried, then the slot queued behind it.
+    await stopBoss();
+    watching = await getBoss();
+    const ran: string[] = [];
+    await watching.work(queue, { pollingIntervalSeconds: 1 }, async ([got]) => { ran.push(got.id); });
+    // pg-boss marks a job completed after its handler returns, so wait on the rows, not on the handler.
+    const deadline = Date.now() + 30_000;
+    let states: string[] = [];
+    while (Date.now() < deadline) {
+      states = (await sql`SELECT state FROM pgboss.job WHERE name = ${queue}`).map(row => row.state);
+      if (states.length === 2 && states.every(state => state === "completed")) break;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.deepEqual(ran.sort(), [held, queued].sort());
+    assert.deepEqual(states, ["completed", "completed"]);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) { const exit = once(child, "exit"); child.kill("SIGKILL"); await exit; }
+    await watching?.offWork(queue);
+    await sql`DELETE FROM job_runs WHERE job = ${job}`;
+    await (await getBoss()).deleteQueue(queue);
+  }
 });
