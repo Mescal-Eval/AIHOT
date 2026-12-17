@@ -1,14 +1,16 @@
 // The 07:00 job: refresh daily bars, snapshot the day's indicators and key levels (the rules
-// compare against yesterday's snapshot), snapshot the gold ETFs' shares outstanding, and store
-// yesterday's stance for the report and the API. The catch-up job replaces the snapshots that had
+// compare against yesterday's snapshot), snapshot the gold ETFs' shares outstanding, store
+// yesterday's stance for the report and the API, and recompute what the classic signals have been
+// worth. The catch-up job replaces the snapshots that had
 // to be taken without their day's bars once the source answers for them, and takes the day's
 // shares snapshot when the morning's fetch was refused.
-import { beijingDate, beijingWeekday } from "@aihot/contracts/time";
+import { beijingDate } from "@aihot/contracts/time";
 import { sql } from "@aihot/backend/db";
 import { complete, dailyCandles, refreshDaily } from "./candles.ts";
 import { keyLevels } from "./levels.ts";
 import { ETF_SERIES, snapshotEtfShares, snapshotEtfSharesFor } from "./macro.ts";
 import { recentSentiment } from "./sentiment.ts";
+import { refreshSetupStats } from "./setups.ts";
 import { buildStance, type StanceResult } from "./stance.ts";
 import { CANDLE_SYMBOLS, ETF_SYMBOLS, symbolDef } from "./symbols.ts";
 import { atr, bollinger, macd, realizedVol, rsi, sma } from "./indicators.ts";
@@ -57,6 +59,8 @@ export async function runDaily(now = new Date(), fetcher?: Parameters<typeof ref
     stance = buildStance("XAUUSD", day, bars, levels, sentiment, now);
     if (stance) await storeStance(stance);
   }
+  // What each classic signal has been worth, off the day's bars: the signal table's record.
+  await refreshSetupStats(now);
   return { symbols, owed: [...owed], stance, etfShares: shares.done, sharesOwed: shares.missed };
 }
 
@@ -87,20 +91,19 @@ export async function snapshotIndicators(symbol: string, day: string, stale: boo
 
 /**
  * Replaces today's snapshots that were taken without their daily bars, as soon as the source answers
- * for them, and takes the day's missing shares rows (a trading day only: the boards do not move on a
- * weekend). While some are still owed the run counts as failed, naming them.
+ * for them, and takes the day's missing shares rows (the daily job itself runs every day, weekends
+ * included, so the catch-up retries on one too). While some are still owed the run counts as failed,
+ * naming them.
  */
 export async function catchUpDaily(now = new Date(), fetcher?: Parameters<typeof refreshDaily>[1], sharesFetcher?: Parameters<typeof snapshotEtfShares>[1]): Promise<{ caughtUp: string[]; sharesCaughtUp: string[] }> {
   const day = beijingDate(now);
   const sharesCaughtUp: string[] = [];
-  if (!["星期六", "星期日"].includes(beijingWeekday(day))) {
-    for (const def of ETF_SYMBOLS) {
-      const [row] = await sql`SELECT 1 FROM market_macro WHERE series = ${ETF_SERIES(def.key)} AND day = ${day}`;
-      if (row) continue;
-      try {
-        if (await snapshotEtfSharesFor(def.key, day, sharesFetcher)) sharesCaughtUp.push(def.key);
-      } catch { /* the source still refuses; the next round tries again */ }
-    }
+  for (const def of ETF_SYMBOLS) {
+    const [row] = await sql`SELECT 1 FROM market_macro WHERE series = ${ETF_SERIES(def.key)} AND day = ${day}`;
+    if (row) continue;
+    try {
+      if (await snapshotEtfSharesFor(def.key, day, sharesFetcher)) sharesCaughtUp.push(def.key);
+    } catch { /* the source still refuses; the next round tries again */ }
   }
   const owed = await sql<{ symbol: string }[]>`SELECT symbol FROM market_indicators WHERE day = ${day} AND daily_stale ORDER BY symbol`;
   if (!owed.length) return { caughtUp: [], sharesCaughtUp };

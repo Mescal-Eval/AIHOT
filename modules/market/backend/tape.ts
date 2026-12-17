@@ -12,12 +12,19 @@
 // the tape's history. The last half hour itself is measured between two quotes of the module's own
 // minute record (market_ticks): a move needs only the price then and the price now, and the quote
 // poll keeps running when the K-line source is down — only the volume confirmation waits on bars.
+//
+// The same reading is taken on the longer time frames (backend/frames.ts), six bars at a time: half
+// an hour on the 5m frame is the tape above, six hours on the hourly frame, six trading days on the
+// daily one. Each frame is judged against its own record, never against the half hour's. Those
+// readings are the page's strip, shown side by side and never announced.
 import { sql } from "@aihot/backend/db";
-import { beijingTime } from "@aihot/contracts/time";
+import { beijingDate, beijingMidnight, beijingTime } from "@aihot/contracts/time";
 import { buildBars5m } from "./bar5m.ts";
-import { intradayCandles } from "./candles.ts";
+import { closedBuckets, frameBars, intradayCandles, type Bar } from "./candles.ts";
 import { announce, type AdvisoryContext } from "./evaluate.ts";
+import { FRAME_DEFS, frameBarMs, type Frame, WINDOW_BARS } from "./frames.ts";
 import { recentEvents, type MacroEvent } from "./macro.ts";
+import { researchBars } from "./research.ts";
 import { latestStance, storedLevels } from "./read.ts";
 import type { Advisory } from "./rules.ts";
 import { symbolDef, TAPE_SYMBOL } from "./symbols.ts";
@@ -181,7 +188,35 @@ function byHour(samples: Sampled[]): Map<number, Sampled[]> {
  * norm it is judged by. null when there is less than a day of moves to learn from.
  */
 export function tapeBaseline(bars: TapeBar[], volumeBars: TapeBar[], before: Date): TapeBaseline | null {
-  const moves = halfHourMoves(bars, before);
+  return baselineFrom(halfHourMoves(bars, before), halfHourVolumes(volumeBars, before));
+}
+
+/**
+ * What is normal for one of the longer time frames, off its bars stamped where they closed: every
+ * complete six-bar return that closed by `before`, pooled and per Beijing hour, the size
+ * percentiles, and the futures volume of a window. Series that are not one record — the site's own
+ * bars and the imported research — are passed apart and never joined across, so a return is always
+ * read inside one series. null under a day's worth of windows.
+ */
+export function frameBaseline(segments: readonly Bar[][], volumeBars: Bar[], before: Date): TapeBaseline | null {
+  const moves: Sampled[] = [];
+  for (const bars of segments) {
+    for (let i = WINDOW_BARS; i < bars.length; i++) {
+      if (bars[i]!.ts.getTime() > before.getTime()) continue;
+      moves.push({ value: (bars[i]!.close / bars[i - WINDOW_BARS]!.close - 1) * 100, hour: beijingHour(bars[i]!.ts) });
+    }
+  }
+  const volumes: Sampled[] = [];
+  for (let i = WINDOW_BARS - 1; i < volumeBars.length; i++) {
+    if (volumeBars[i]!.ts.getTime() > before.getTime()) continue;
+    const window = volumeBars.slice(i - WINDOW_BARS + 1, i + 1);
+    if (window.every((b) => b.volume !== null)) volumes.push({ value: window.reduce((total, b) => total + b.volume!, 0), hour: beijingHour(volumeBars[i]!.ts) });
+  }
+  return baselineFrom(moves, volumes);
+}
+
+/** The norms off a frame's moves and futures volumes: null under a day's worth of windows, or when the moves never differ. */
+function baselineFrom(moves: Sampled[], volumes: Sampled[]): TapeBaseline | null {
   if (moves.length < MIN_WINDOWS) return null;
   const pooledScale = robustScale(moves.map((m) => m.value));
   if (!(pooledScale > 0)) return null;
@@ -190,7 +225,6 @@ export function tapeBaseline(bars: TapeBar[], volumeBars: TapeBar[], before: Dat
     const scale = robustScale(sample.map((s) => s.value));
     if (sample.length >= MIN_HOUR_WINDOWS && scale > 0) hourScale.set(hour, scale);
   }
-  const volumes = halfHourVolumes(volumeBars, before);
   const hourVolume = new Map<number, number>();
   for (const [hour, sample] of byHour(volumes)) {
     if (sample.length >= MIN_HOUR_VOLUMES) hourVolume.set(hour, quantile(sample.map((s) => s.value), 0.5));
@@ -245,20 +279,60 @@ export function tapeReading(input: { ticks: Tick[]; price: number; at: Date; bas
   const tail = completeTail(volumeBars, at, 6);
   const norm = baseline.hourVolume.get(hour) ?? baseline.pooledVolume;
   const rvol = tail && norm ? tail.reduce((total, b) => total + (b.volume ?? 0), 0) / norm : null;
-  const size = Math.abs(move30) >= Math.max(JUMP_FLOOR_PERCENT, baseline.p99);
-  const spreads = Math.abs(z30);
-  const jump = size || (Math.abs(move30) >= JUMP_FLOOR_PERCENT && (spreads >= JUMP_SPREADS || (spreads >= JUMP_VOLUME_SPREADS && rvol !== null && rvol >= JUMP_VOLUME)));
-  return { move30, move60, z30, rvol, size, jump, state: jump ? "jump" : Math.abs(move30) >= baseline.p95 ? "active" : "calm" };
+  const { size, jump, state } = judged(move30, z30, rvol, baseline.p95, baseline.p99);
+  return { move30, move60, z30, rvol, size, jump, state };
+}
+
+/**
+ * How one move is read, the same on every frame: a jump by size (the floor or the recent tape's top
+ * percentile), by the hour's norm, or by the norm with futures volume behind it — never by a norm
+ * alone, and never under the floor.
+ */
+function judged(move: number, z: number, rvol: number | null, p95: number, p99: number): { size: boolean; jump: boolean; state: TapeState } {
+  const size = Math.abs(move) >= Math.max(JUMP_FLOOR_PERCENT, p99);
+  const spreads = Math.abs(z);
+  const jump = size || (Math.abs(move) >= JUMP_FLOOR_PERCENT && (spreads >= JUMP_SPREADS || (spreads >= JUMP_VOLUME_SPREADS && rvol !== null && rvol >= JUMP_VOLUME)));
+  return { size, jump, state: jump ? "jump" : Math.abs(move) >= p95 ? "active" : "calm" };
+}
+
+export interface FrameReading {
+  /** Percent over the frame's window (six bars), signed. */
+  move: number;
+  /** The move in spreads of its Beijing hour's norm. */
+  z: number;
+  rvol: number | null;
+  jump: boolean;
+  state: TapeState;
+}
+
+/**
+ * One reading of a longer frame: the price now against the close six closed bars back — the window
+ * being formed is as long as a completed one — judged the way the half hour is. null when no six
+ * closed bars are stored.
+ */
+export function frameReading(input: { price: number; at: Date; baseline: TapeBaseline; bars: Bar[]; volumeBars: Bar[]; frame: Frame }): FrameReading | null {
+  const { price, at, baseline, bars, volumeBars, frame } = input;
+  const base = bars.at(-WINDOW_BARS);
+  if (!base || !(base.close > 0)) return null;
+  const move = (price / base.close - 1) * 100;
+  const hour = beijingHour(at);
+  const z = move / (baseline.hourScale.get(hour) ?? baseline.pooledScale);
+  // Volume is confirmed by complete bars only, and the newest of them must be recent for the frame.
+  const tail = volumeBars.slice(-WINDOW_BARS);
+  const fresh = tail.length === WINDOW_BARS && at.getTime() - tail.at(-1)!.ts.getTime() <= 3 * frameBarMs(frame);
+  const norm = baseline.hourVolume.get(hour) ?? baseline.pooledVolume;
+  const rvol = fresh && norm ? tail.reduce((total, b) => total + (b.volume ?? 0), 0) / norm : null;
+  return { move, z, rvol, ...judged(move, z, rvol, baseline.p95, baseline.p99) };
 }
 
 /**
  * What the stored reading becomes after this one, and whether it starts a jump nobody has reported
- * yet. A jump holds for half an hour (its window still contains the move): the same direction is
- * not news twice inside that time, the other direction is a second event, and once the window is
- * past a jump-sized move is news again.
+ * yet. A jump holds for its window (the half hour's while its move is still inside it): the same
+ * direction is not news twice inside that time, the other direction is a second event, and once the
+ * window is past a jump-sized move is news again.
  */
-export function nextTape(previous: TapeJump | null, reading: TapeReading, now: Date): { state: TapeState; jump: TapeJump | null; started: boolean } {
-  const held = previous && now.getTime() - previous.at.getTime() <= JUMP_HOLD_MINUTES * MINUTE ? previous : null;
+export function nextTape(previous: TapeJump | null, reading: Pick<TapeReading, "move30" | "jump" | "state">, now: Date, holdMs: number = JUMP_HOLD_MINUTES * MINUTE): { state: TapeState; jump: TapeJump | null; started: boolean } {
+  const held = previous && now.getTime() - previous.at.getTime() <= holdMs ? previous : null;
   if (!reading.jump) return { state: held ? "jump" : reading.state, jump: held, started: false };
   const direction: JumpDirection = reading.move30 > 0 ? "up" : "down";
   if (held && held.direction === direction) return { state: "jump", jump: held, started: false };
@@ -366,6 +440,12 @@ export async function runTape(now = new Date()): Promise<TapeResult> {
     VALUES (${TAPE_SYMBOL}, ${next.state}, ${reading.move30}, ${reading.move60}, ${reading.z30}, ${reading.rvol}, ${next.jump?.at ?? null}, ${next.jump?.direction ?? null}, ${now})
     ON CONFLICT (symbol) DO UPDATE SET state = EXCLUDED.state, move30 = EXCLUDED.move30, move60 = EXCLUDED.move60, z30 = EXCLUDED.z30,
       rvol = EXCLUDED.rvol, jump_at = EXCLUDED.jump_at, jump_direction = EXCLUDED.jump_direction, updated_at = EXCLUDED.updated_at`;
+  // The day's history for the page's tape timeline: appended, idempotent per minute — every real
+  // reading is logged, announced or not (the minute a jump is still inside its window reads too).
+  await sql`INSERT INTO market_tape_log (symbol, ts, state, move30, z30, rvol, move60, jump_direction)
+    VALUES (${TAPE_SYMBOL}, ${now}, ${next.state}, ${reading.move30}, ${reading.z30}, ${reading.rvol}, ${reading.move60}, ${next.jump?.direction ?? null})
+    ON CONFLICT (symbol, ts) DO NOTHING`;
+  await storeFrames(price, now, { bars, volumeBars });
   if (!next.started) return { read: true, fired: false };
   const [stored, stance] = await Promise.all([storedLevels(TAPE_SYMBOL), latestStance(TAPE_SYMBOL)]);
   const advisory = jumpAdvisory({
@@ -387,4 +467,77 @@ export async function runTape(now = new Date()): Promise<TapeResult> {
   };
   await announce(TAPE_SYMBOL, advisory, `${TAPE_SYMBOL}:jump:${next.jump!.direction}:${now.toISOString()}`, context, now);
   return { read: true, fired: true };
+}
+
+const DAY_MS = 86_400_000;
+const STRIP_FRAMES: readonly Exclude<Frame, "5m">[] = ["15m", "60m", "4h", "1d"];
+
+/**
+ * The longer frames' readings, stored side by side: display only, none of them announced. Each is
+ * judged against its own record; where that record is too short to say what is normal, the imported
+ * research series stands in, up to where the site's own hourly bars begin. A frame without enough
+ * of a record keeps whatever it last stored.
+ */
+async function storeFrames(price: number, now: Date, fiveMinute: { bars: Bar[]; volumeBars: Bar[] }): Promise<void> {
+  const since = (frame: Frame) => new Date(now.getTime() - FRAME_DEFS[frame].baselineDays * DAY_MS);
+  const [[hourly, futuresHourly], [daily, futuresDaily], [first]] = await Promise.all([
+    Promise.all([frameBars(TAPE_SYMBOL, "60m", since("4h")), frameBars(VOLUME_SYMBOL, "60m", since("4h"))]),
+    Promise.all([frameBars(TAPE_SYMBOL, "1d", since("1d")), frameBars(VOLUME_SYMBOL, "1d", since("1d"))]),
+    sql<{ ts: Date | null }[]>`SELECT min(ts) AS ts FROM market_candles WHERE symbol = ${TAPE_SYMBOL} AND bar = '60m'`,
+  ]);
+  const imported = await researchBars("60m", since("4h"), first?.ts ?? null);
+  const recentHourly = (rows: Bar[]) => rows.filter((b) => b.ts.getTime() > since("60m").getTime());
+  // The rolled-up hourly rows are final, so their last bucket stays once a row closed at its end; the
+  // imported series ends where the import ended, so its last bucket is left out.
+  const quarter = (rows: Bar[], rowsAreFinal: boolean) => closedBuckets(rows, 240, rowsAreFinal);
+  const fifteen = closedBuckets(fiveMinute.bars, 15, false);
+  const inputs = {
+    "15m": { segments: [fifteen], own: fifteen, volume: closedBuckets(fiveMinute.volumeBars, 15, false) },
+    "60m": { segments: [recentHourly(imported), recentHourly(hourly)], own: recentHourly(hourly), volume: recentHourly(futuresHourly) },
+    "4h": { segments: [quarter(imported, false), quarter(hourly, true)], own: quarter(hourly, true), volume: quarter(futuresHourly, true) },
+    "1d": { segments: [daily], own: daily, volume: futuresDaily },
+  };
+  const held = await sql<{ frame: Exclude<Frame, "5m">; jump_at: Date | null; jump_direction: JumpDirection | null }[]>`
+    SELECT frame, jump_at, jump_direction FROM market_tape_frame WHERE symbol = ${TAPE_SYMBOL}`;
+  const previous = new Map(held.filter((r) => r.jump_at && r.jump_direction).map((r) => [r.frame, { at: r.jump_at!, direction: r.jump_direction! } as TapeJump]));
+  const rows: Array<{ symbol: string; frame: Frame; state: TapeState; move: number; z: number; rvol: number | null; jump_at: Date | null; jump_direction: JumpDirection | null; updated_at: Date }> = [];
+  for (const frame of STRIP_FRAMES) {
+    const { segments, own, volume } = inputs[frame];
+    const windowMs = WINDOW_BARS * frameBarMs(frame);
+    const baseline = frameBaseline(segments, volume, new Date(now.getTime() - windowMs));
+    if (!baseline) continue;
+    const reading = frameReading({ price, at: now, baseline, bars: own, volumeBars: volume, frame });
+    if (!reading) continue;
+    const next = nextTape(previous.get(frame) ?? null, { move30: reading.move, jump: reading.jump, state: reading.state }, now, windowMs);
+    rows.push({ symbol: TAPE_SYMBOL, frame, state: next.state, move: reading.move, z: reading.z, rvol: reading.rvol, jump_at: next.jump?.at ?? null, jump_direction: next.jump?.direction ?? null, updated_at: now });
+  }
+  if (!rows.length) return;
+  await sql`
+    INSERT INTO market_tape_frame ${sql(rows)}
+    ON CONFLICT (symbol, frame) DO UPDATE SET state = EXCLUDED.state, move = EXCLUDED.move, z = EXCLUDED.z, rvol = EXCLUDED.rvol,
+      jump_at = EXCLUDED.jump_at, jump_direction = EXCLUDED.jump_direction, updated_at = EXCLUDED.updated_at`;
+}
+
+/** One stretch of the day the tape held one state, as the page's tape timeline draws it. */
+export interface TapeSegment {
+  /** The segment's first and last reading stamps (ISO; the client shows Beijing clocks). */
+  from: string;
+  to: string;
+  state: TapeState;
+  /** The jump's direction while the state is "jump"; null otherwise. */
+  direction: JumpDirection | null;
+}
+
+/** Today's (Beijing) tape readings compressed into consecutive state segments, oldest first. */
+export async function tapeTimeline(symbol: string, now = new Date()): Promise<TapeSegment[]> {
+  const rows = await sql<{ state: TapeState; ts: Date; jump_direction: JumpDirection | null }[]>`
+    SELECT state, ts, jump_direction FROM market_tape_log
+    WHERE symbol = ${symbol} AND ts >= ${beijingMidnight(beijingDate(now))} AND ts <= ${now} ORDER BY ts`;
+  const segments: TapeSegment[] = [];
+  for (const r of rows) {
+    const last = segments.at(-1);
+    if (last && last.state === r.state && last.direction === r.jump_direction) last.to = r.ts.toISOString();
+    else segments.push({ from: r.ts.toISOString(), to: r.ts.toISOString(), state: r.state, direction: r.jump_direction });
+  }
+  return segments;
 }

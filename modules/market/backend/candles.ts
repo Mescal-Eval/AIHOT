@@ -1,27 +1,38 @@
-// K-line maintenance: fill 1m/5m gaps on their short schedule, keep daily history deep enough for
-// the indicators (≈2 years of 1d bars), and store only what Eastmoney answered (single source).
+// K-line maintenance: fill 1m/5m gaps on their short schedule, roll the 5m rows up into hourly
+// bars, keep daily history deep enough for the indicators (≈2 years of 1d bars), and store only
+// what Eastmoney answered (single source). Intraday rows are stamped with the minute the bar
+// closed: the 10:35 row covers 10:30–10:35.
 import { sql } from "@aihot/backend/db";
-import { addDays, beijingDate, beijingMidnight, BEIJING_TIMEZONE } from "@aihot/contracts/time";
+import { addDays, beijingAt, beijingDate, beijingMidnight, BEIJING_TIMEZONE } from "@aihot/contracts/time";
 import { fetchEastCandles } from "./providers/eastmoney.ts";
+import type { Frame } from "./frames.ts";
 import { CANDLE_SYMBOLS, type CandleBar } from "./symbols.ts";
 
 export const DAILY_HISTORY_BARS = 520;
 const INTRADAY_BATCH = 240;
+/** The hourly bars are rolled up from a day of 5-minute rows each round, so a row that lands late is still met. */
+const HOURLY_REBUILD_MS = 86_400_000;
 
-async function upsertCandles(candles: Awaited<ReturnType<typeof fetchEastCandles>>): Promise<number> {
+type CandleRow = { symbol: string; bar: string; ts: Date; open: number; high: number; low: number; close: number; volume: number | null; source_name: string };
+
+/** Stores candles under their key; a row read again replaces the one stored. */
+export async function storeCandleRows(candles: CandleRow[]): Promise<number> {
   if (!candles.length) return 0;
   // Object rows: the driver reads the keys as column names (events/hot.ts saveHeat).
-  const rows = candles.map((c) => ({
-    symbol: c.symbol, bar: c.bar, ts: c.ts, open: c.open, high: c.high, low: c.low, close: c.close,
-    volume: c.volume, source_name: c.sourceName,
-  }));
   const stored = await sql`
-    INSERT INTO market_candles ${sql(rows)}
+    INSERT INTO market_candles ${sql(candles)}
     ON CONFLICT (symbol, bar, ts) DO UPDATE SET
       open = EXCLUDED.open, high = EXCLUDED.high, low = EXCLUDED.low, close = EXCLUDED.close,
       volume = EXCLUDED.volume, source_name = EXCLUDED.source_name
     RETURNING 1`;
   return stored.count;
+}
+
+async function upsertCandles(candles: Awaited<ReturnType<typeof fetchEastCandles>>): Promise<number> {
+  return storeCandleRows(candles.map((c) => ({
+    symbol: c.symbol, bar: c.bar, ts: c.ts, open: c.open, high: c.high, low: c.low, close: c.close,
+    volume: c.volume, source_name: c.sourceName,
+  })));
 }
 
 export interface CandleResult {
@@ -87,14 +98,45 @@ export function complete(round: CandleRound): CandleResult[] {
 
 const INTRADAY_TASKS = (["1m", "5m"] as const).flatMap((bar) => CANDLE_SYMBOLS.map((symbol) => ({ symbol, bar, limit: INTRADAY_BATCH })));
 
-/** The intraday task (every few minutes): top up 1m and 5m bars for every candle-bearing symbol. */
+/** The intraday task (every few minutes): top up 1m and 5m bars for every candle-bearing symbol, then roll up the hourly bars. */
 export async function refreshIntraday(fetcher?: CandleFetcher): Promise<CandleResult[]> {
-  return complete(await refreshRound(INTRADAY_TASKS, fetcher));
+  const round = await refreshRound(INTRADAY_TASKS, fetcher);
+  // The roll-up reads what is stored, so it runs whether or not the source answered in full.
+  await buildBars60m();
+  return complete(round);
 }
 
 /** Daily bars, for the 07:00 job: deep enough for the indicators. A round that got some symbols still returns those and names the others. */
 export async function refreshDaily(symbols: readonly string[] = CANDLE_SYMBOLS, fetcher?: CandleFetcher): Promise<CandleRound> {
   return refreshRound(symbols.map((symbol) => ({ symbol, bar: "1d" as const, limit: DAILY_HISTORY_BARS })), fetcher);
+}
+
+/** A stored row with the name of the source that answered it. */
+interface SourcedBar extends Bar {
+  source_name: string;
+}
+
+/**
+ * Rolls the stored 5-minute bars up into hourly ones, for every candle-bearing symbol. The hourly
+ * bars are not fetched: the source cut its hourly history from six weeks to five days within an
+ * hour (2026-12-17) and answers nothing to a page asked for older rows, too little to say what six
+ * hours or a day usually move. Rolled up here the series keeps whatever the 5-minute rows held, for
+ * good. A bucket is written once the source has moved past its end, so no hourly row is half-built.
+ */
+export async function buildBars60m(): Promise<number> {
+  let stored = 0;
+  for (const symbol of CANDLE_SYMBOLS) {
+    const [newest] = await sql<{ ts: Date | null }[]>`SELECT max(ts) AS ts FROM market_candles WHERE symbol = ${symbol} AND bar = '60m'`;
+    const since = newest?.ts ? new Date(newest.ts.getTime() - HOURLY_REBUILD_MS) : new Date(0);
+    const rows = await sql<SourcedBar[]>`
+      SELECT ts, open, high, low, close, volume, source_name FROM market_candles
+      WHERE symbol = ${symbol} AND bar = '5m' AND ts > ${since} ORDER BY ts`;
+    const buckets = closedBuckets(rows, 60, false);
+    stored += await storeCandleRows(buckets.map((b) => ({
+      symbol, bar: "60m", ts: b.ts, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume, source_name: rows[0]!.source_name,
+    })));
+  }
+  return stored;
 }
 
 /** Daily closes, oldest first; the indicator and level functions take this shape. */
@@ -115,7 +157,7 @@ export async function dailyCandles(symbol: string, limit = DAILY_HISTORY_BARS): 
 }
 
 /** Intraday bars with their full OHLCV, oldest first, for the panel's chart. */
-export async function intradayCandles(symbol: string, bar: "1m" | "5m", limit: number): Promise<Array<{ ts: Date; open: number; high: number; low: number; close: number; volume: number | null }>> {
+export async function intradayCandles(symbol: string, bar: "1m" | "5m" | "60m", limit: number): Promise<Array<{ ts: Date; open: number; high: number; low: number; close: number; volume: number | null }>> {
   const rows = await sql<{ ts: Date; open: number; high: number; low: number; close: number; volume: number | null }[]>`
     SELECT ts, open, high, low, close, volume FROM market_candles
     WHERE symbol = ${symbol} AND bar = ${bar} ORDER BY ts DESC LIMIT ${limit}`;
@@ -131,19 +173,25 @@ export async function latestDailyDays(): Promise<Record<string, string>> {
 }
 
 // ── Chart intervals ─────────────────────────────────────────────────────────────────────
-// The chart offers more granularities than the three stored bars: 15m/60m are aggregated from the
-// stored 5m rows, weekly from the permanent daily rows. Aggregation happens at read time in the
-// module's read layer — request handlers never touch the upstream APIs.
+// The chart offers more granularities than the stored bars: 15m from the stored 5m rows, 4h from
+// the stored hourly rows, weekly from the permanent daily rows. Aggregation happens at read time in
+// the module's read layer — request handlers never touch the upstream APIs.
 
-export const API_INTERVALS = ["1m", "5m", "15m", "60m", "1d", "1w"] as const;
+export const API_INTERVALS = ["1m", "5m", "15m", "60m", "4h", "1d", "1w"] as const;
 export type ApiInterval = (typeof API_INTERVALS)[number];
 
+type StoredBar = "1m" | "5m" | "60m" | "1d";
+
+/** Minutes in each stored bar; daily bars are stamped per Beijing day instead. */
+const BAR_MINUTES: Record<StoredBar, number | null> = { "1m": 1, "5m": 5, "60m": 60, "1d": null };
+
 /** Which stored bar an API interval reads, how many source rows make one output bar. */
-const INTERVAL_SOURCE: Record<ApiInterval, { bar: "1m" | "5m" | "1d"; minutes: number | null; per: number }> = {
+const INTERVAL_SOURCE: Record<ApiInterval, { bar: StoredBar; minutes: number | null; per: number }> = {
   "1m": { bar: "1m", minutes: 1, per: 1 },
   "5m": { bar: "5m", minutes: 5, per: 1 },
   "15m": { bar: "5m", minutes: 15, per: 3 },
-  "60m": { bar: "5m", minutes: 60, per: 12 },
+  "60m": { bar: "60m", minutes: 60, per: 1 },
+  "4h": { bar: "60m", minutes: 240, per: 4 },
   "1d": { bar: "1d", minutes: null, per: 1 },
   "1w": { bar: "1d", minutes: null, per: 5 },
 };
@@ -157,14 +205,27 @@ export interface ChartCandle {
   volume: number | null;
 }
 
-type RawRow = { ts: Date; open: number; high: number; low: number; close: number; volume: number | null };
+/** One stored or aggregated bar. Rows read off the table are stamped as the source stamped them: an intraday bar by the minute it closed, a daily bar by its Beijing midnight. */
+export interface Bar {
+  ts: Date;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number | null;
+}
 
-/** Merges ordered rows into N-minute buckets (bucket key = bucket start, epoch math; 8h offset is divisible). */
-export function bucketByMinutes(rows: RawRow[], minutes: number): ChartCandle[] {
+/**
+ * Merges ordered intraday rows into N-minute buckets. A row is stamped with the minute its bar
+ * closed, so it belongs to the bucket holding that minute: the 10:30 row (10:25–10:30) closes the
+ * 10:15 bucket instead of opening the 10:30 one. The output bar is keyed by its bucket's start
+ * (epoch math; the 8h offset is divisible).
+ */
+export function bucketByMinutes<B extends Bar>(rows: readonly B[], minutes: number): ChartCandle[] {
   const spanMs = minutes * 60_000;
   const out: ChartCandle[] = [];
   for (const r of rows) {
-    const key = Math.floor(r.ts.getTime() / spanMs) * spanMs;
+    const key = Math.floor((r.ts.getTime() - 1) / spanMs) * spanMs;
     const last = out.at(-1);
     if (last && last.ts.getTime() === key) {
       last.high = Math.max(last.high, r.high);
@@ -179,7 +240,7 @@ export function bucketByMinutes(rows: RawRow[], minutes: number): ChartCandle[] 
 }
 
 /** Merges ordered daily rows into Beijing calendar weeks (Monday starts), bucket key = Monday 00:00 Beijing. */
-export function weeklyFromDaily(rows: RawRow[]): ChartCandle[] {
+export function weeklyFromDaily(rows: Bar[]): ChartCandle[] {
   const out: ChartCandle[] = [];
   for (const r of rows) {
     const day = beijingDate(r.ts);
@@ -202,11 +263,64 @@ export function weeklyFromDaily(rows: RawRow[]): ChartCandle[] {
 /** The chart's read face: any offered interval, oldest first, at most `limit` output bars. */
 export async function intervalCandles(symbol: string, interval: ApiInterval, limit: number): Promise<ChartCandle[]> {
   const { bar, minutes, per } = INTERVAL_SOURCE[interval];
-  const rows = await sql<RawRow[]>`
+  const rows = await sql<Bar[]>`
     SELECT ts, open, high, low, close, volume FROM market_candles
     WHERE symbol = ${symbol} AND bar = ${bar} ORDER BY ts DESC LIMIT ${Math.min(Math.max(limit * per, per), 4000)}`;
   const ordered = rows.reverse();
   if (interval === "1w") return weeklyFromDaily(ordered).slice(-limit);
-  if (minutes === null) return ordered.slice(-limit);
+  // A bar read at its own granularity goes out as stored, stamped as the source stamped it.
+  if (minutes === null || (per === 1 && minutes === BAR_MINUTES[bar])) return ordered.slice(-limit);
   return bucketByMinutes(ordered, minutes).slice(-limit);
+}
+
+// ── Time frames ───────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Buckets of an intraday series that have closed, each stamped where it closed. A fetched series'
+ * newest row is the bar the source is still building, so the bucket holding it is left out. The
+ * rolled-up hourly rows are all final, and their last bucket stays once a row closed at its end.
+ */
+export function closedBuckets<B extends Bar>(rows: readonly B[], minutes: number, rowsAreFinal: boolean): Bar[] {
+  const spanMs = minutes * 60_000;
+  const buckets = bucketByMinutes(rows, minutes);
+  const last = buckets.at(-1);
+  const newest = rows.at(-1);
+  // A final newest row closes its bucket only when its stamp is that bucket's end.
+  if (last && newest && (!rowsAreFinal || newest.ts.getTime() < last.ts.getTime() + spanMs)) buckets.pop();
+  return buckets.map((b) => ({ ts: new Date(b.ts.getTime() + spanMs), open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }));
+}
+
+/**
+ * Whether the daily bar stored at `ts` (Beijing midnight of its date) has closed by `now`. The
+ * 24-hour session of date D runs to 06:15 the next morning, and the nightly job stores the bar at
+ * 07:00, so a bar is read as closed from 07:00 on the day after its date. A newest row that is
+ * still forming (a catch-up wrote it during the day) is thereby told apart from a closed one.
+ */
+export function dailyBarClosed(ts: Date, now: Date): boolean {
+  return now.getTime() >= beijingAt(addDays(beijingDate(ts), 1), "07:00").getTime();
+}
+
+/** The stored daily bars without the day still forming, each stamped where it closed (the next Beijing midnight). */
+function closedDaily(rows: Bar[], now: Date): Bar[] {
+  const newest = rows.at(-1);
+  const closed = newest && !dailyBarClosed(newest.ts, now) ? rows.slice(0, -1) : rows;
+  return closed.map((r) => ({ ...r, ts: beijingMidnight(addDays(beijingDate(r.ts), 1)) }));
+}
+
+async function barsSince(symbol: string, bar: StoredBar, since: Date): Promise<Bar[]> {
+  return sql<Bar[]>`
+    SELECT ts, open, high, low, close, volume FROM market_candles
+    WHERE symbol = ${symbol} AND bar = ${bar} AND ts > ${since} ORDER BY ts`;
+}
+
+/**
+ * The closed bars of one time frame of a symbol, oldest first, stamped where each closed: what that
+ * frame's tape reading and its signals are read on. `since` bounds how far back is read.
+ */
+export async function frameBars(symbol: string, frame: Frame, since: Date, now: Date = new Date()): Promise<Bar[]> {
+  if (frame === "15m") return closedBuckets(await barsSince(symbol, "5m", since), 15, false);
+  if (frame === "4h") return closedBuckets(await barsSince(symbol, "60m", since), 240, true);
+  if (frame === "1d") return closedDaily(await barsSince(symbol, "1d", since), now);
+  const rows = await barsSince(symbol, frame === "60m" ? "60m" : "5m", since);
+  return frame === "60m" ? rows : rows.slice(0, -1);
 }

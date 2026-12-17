@@ -3327,7 +3327,7 @@
     "/api/v1/market/candles": {
       "operationId": "marketCandles",
       "summary": "Get candlesticks for one symbol",
-      "description": "OHLCV bars, oldest first; timestamps are instants and the bars are cut on Asia/Shanghai clock time. 15m and 60m bars are aggregated from the stored 5m bars, 1w from the daily bars; 1m is kept 7 days, 5m 90 days, 1d permanently. ETFs and miners have no candles.",
+      "description": "OHLCV bars, oldest first; timestamps are instants and the bars are cut on Asia/Shanghai clock time. 15m bars are aggregated from the stored 5m bars, 4h from the hourly bars the site rolls up from them, 1w from the daily bars; 1m is kept 7 days, 5m 90 days, 60m and 1d permanently. ETFs and miners have no candles.",
       "parameters": [
         {
           "$ref": "#/components/parameters/ActorUserAgent"
@@ -3354,6 +3354,7 @@
               "5m",
               "15m",
               "60m",
+              "4h",
               "1d",
               "1w"
             ],
@@ -4522,8 +4523,8 @@
     },
     "/api/v1/market/stance": {
       "operationId": "marketStance",
-      "summary": "Get the tape reading and the direction background of one symbol",
-      "description": "Two readings, kept apart. `tape` is what London spot did in the last half hour against its own norms (read every minute; null for other symbols and before the first reading). `stance` is the daily direction background (bullish, bearish or range): the technical reading of the daily bars and the sentiment of the last three days' selected news, with the reasons behind it. On London spot it follows the daily bar through the day; other symbols keep the 07:00 reading.",
+      "summary": "Get the tape readings and the direction background of one symbol",
+      "description": "Two readings, kept apart. `tape` is what London spot did in the last half hour against its own norms (read every minute; null for other symbols and before the first reading). `stance` is the daily direction background (bullish, bearish or range): the technical reading of the daily bars and the sentiment of the last three days' selected news, with the reasons behind it. On London spot it follows the daily bar through the day; other symbols keep the 07:00 reading. `frames` is the same reading on every time frame with a record long enough (5m, 15m, 60m, 4h and 1d; each judges its last six bars against that frame's own norms; the 5m frame is `tape` itself). The longer frames are shown side by side and never announced.",
       "parameters": [
         {
           "$ref": "#/components/parameters/ActorUserAgent"
@@ -4560,6 +4561,171 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/MarketStanceResponse"
+              }
+            }
+          }
+        },
+        "304": {
+          "description": "Not Modified",
+          "headers": {
+            "ETag": {
+              "schema": {
+                "type": "string"
+              }
+            },
+            "Cache-Control": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "400": {
+          "description": "Machine-readable problem response.",
+          "headers": {
+            "X-Request-Id": {
+              "description": "Support correlation identifier for this failed request.",
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "$ref": "#/components/schemas/Problem"
+              }
+            }
+          }
+        },
+        "403": {
+          "description": "Machine-readable problem response.",
+          "headers": {
+            "X-Request-Id": {
+              "description": "Support correlation identifier for this failed request.",
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "$ref": "#/components/schemas/Problem"
+              }
+            }
+          }
+        },
+        "405": {
+          "description": "Machine-readable problem response.",
+          "headers": {
+            "X-Request-Id": {
+              "description": "Support correlation identifier for this failed request.",
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "$ref": "#/components/schemas/Problem"
+              }
+            }
+          }
+        },
+        "429": {
+          "description": "Machine-readable problem response.",
+          "headers": {
+            "X-Request-Id": {
+              "description": "Support correlation identifier for this failed request.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            "Retry-After": {
+              "description": "Minimum number of seconds to wait before retrying.",
+              "schema": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          },
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "$ref": "#/components/schemas/Problem"
+              }
+            }
+          }
+        },
+        "503": {
+          "description": "Machine-readable problem response.",
+          "headers": {
+            "X-Request-Id": {
+              "description": "Support correlation identifier for this failed request.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            "Retry-After": {
+              "description": "Minimum number of seconds to wait before retrying.",
+              "schema": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          },
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "$ref": "#/components/schemas/Problem"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/market/setups": {
+      "operationId": "marketSetups",
+      "summary": "Get the classic signals on every time frame",
+      "description": "Twelve signals (moving-average and KDJ crosses, MACD turns, 20-bar breakouts, RSI overbought and oversold, Bollinger band breaks) by five time frames. Each cell is the signal's state on that frame's closed bars (read off the site's own London spot bars) and what the signal has been worth there: after it fired, how often the price closed on the signal's side within the frame's horizon (1 hour on 5m, 4 hours on 15m, 8 hours on 60m, 24 hours on 4h, the next day on 1d), against the same reading on any bar. The record is recomputed nightly off the longest series stored: the site's own bars, or the imported COMEX futures research series where it reaches further, and names which. A signal is the market confirming a move it has already made; the record says how often a further move followed. Display only: nothing here is announced or pushed.",
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ActorUserAgent"
+        },
+        {
+          "$ref": "#/components/parameters/IfNoneMatch"
+        },
+        {
+          "name": "symbol",
+          "in": "query",
+          "schema": {
+            "type": "string",
+            "default": "XAUUSD"
+          },
+          "description": "One of: XAUUSD (London spot), GC (COMEX), XAGUSD (London silver), AU0 (SHFE), AU9999 (SGE), DXY, US10Y, USDCNY, the gold ETFs 518880 and 159934, and the miners 600547, 600489, 000975, 002155, 01818 (HKD), 02899 (HKD)."
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "OK",
+          "headers": {
+            "ETag": {
+              "schema": {
+                "type": "string"
+              }
+            },
+            "Cache-Control": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarketSetupsResponse"
               }
             }
           }
@@ -7735,7 +7901,8 @@
         "required": [
           "symbol",
           "stance",
-          "tape"
+          "tape",
+          "frames"
         ],
         "properties": {
           "symbol": {
@@ -7761,6 +7928,362 @@
               }
             ],
             "description": "What London spot did in the last half hour, read every minute; null for other symbols and before the first reading."
+          },
+          "frames": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MarketFrame"
+            },
+            "description": "The tape reading on every time frame with a record long enough, shortest first; a frame is left out while its record is too short to say what is normal."
+          },
+          "timeline": {
+            "type": "array",
+            "description": "Today (Asia/Shanghai) tape readings compressed into consecutive state segments, oldest first. from/to are the first and last reading stamps of the segment; direction carries the jump side while state is jump.",
+            "items": {
+              "type": "object",
+              "required": [
+                "from",
+                "to",
+                "state"
+              ],
+              "properties": {
+                "from": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "to": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "calm",
+                    "active",
+                    "jump"
+                  ],
+                  "description": "calm, heightened (active) or a jump."
+                },
+                "direction": {
+                  "type": "string",
+                  "enum": [
+                    "up",
+                    "down"
+                  ],
+                  "description": "The jump direction while the state is jump; null otherwise."
+                }
+              }
+            }
+          }
+        }
+      },
+      "MarketFrame": {
+        "type": "object",
+        "required": [
+          "frame",
+          "label",
+          "state",
+          "stateLabel",
+          "move",
+          "z",
+          "rvol",
+          "jumpAt",
+          "asOf"
+        ],
+        "properties": {
+          "frame": {
+            "type": "string",
+            "enum": [
+              "5m",
+              "15m",
+              "60m",
+              "4h",
+              "1d"
+            ]
+          },
+          "label": {
+            "type": "string",
+            "description": "The frame's short name in the site's words."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "calm",
+              "active",
+              "jump"
+            ],
+            "description": "calm, heightened (active) or a jump."
+          },
+          "stateLabel": {
+            "type": "string",
+            "description": "The state in the site's words; a jump names its direction."
+          },
+          "move": {
+            "type": "number",
+            "description": "Percent over the frame's window (six bars), signed: the price now against the close six closed bars back."
+          },
+          "z": {
+            "type": "number",
+            "description": "The move in spreads of its Beijing hour's norm for this frame."
+          },
+          "rvol": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "COMEX futures volume of the frame's last complete window against the hour's median; null without fresh futures volume."
+          },
+          "jumpAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the jump the reading is still on began."
+          },
+          "asOf": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When this reading was taken; it stays as it is while the metal is closed."
+          }
+        }
+      },
+      "MarketSetupStats": {
+        "type": "object",
+        "required": [
+          "samples",
+          "hit",
+          "base",
+          "leg",
+          "legBase",
+          "pre",
+          "thin",
+          "edge"
+        ],
+        "properties": {
+          "samples": {
+            "type": "integer",
+            "description": "How many times the signal fired in the record."
+          },
+          "hit": {
+            "type": "number",
+            "description": "Percent of the signals after which the close, `horizonBars` later, stood on the signal's side."
+          },
+          "base": {
+            "type": "number",
+            "description": "The same reading on every bar of the record."
+          },
+          "leg": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Percent of the signals after which the price first travelled one ATR with the signal before one ATR against."
+          },
+          "legBase": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "The same reading on every bar."
+          },
+          "pre": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Percent of the signals that fired with the five bars before them already on their side: a signal confirms a move made."
+          },
+          "thin": {
+            "type": "boolean",
+            "description": "Fewer than 30 signals: the rates say little."
+          },
+          "edge": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "above",
+              "below",
+              null
+            ],
+            "description": "Set when the hit rate stands off the base rate by more than twice its standard error."
+          }
+        }
+      },
+      "MarketSetupSignal": {
+        "type": "object",
+        "required": [
+          "setup",
+          "label",
+          "group",
+          "direction",
+          "holdingLabel",
+          "status",
+          "barsSince",
+          "since",
+          "stats"
+        ],
+        "properties": {
+          "setup": {
+            "type": "string",
+            "description": "The signal's key: ma_cross_up, ma_cross_down, macd_turn_up, macd_turn_down, breakout_up, breakout_down, rsi_overbought, rsi_oversold, bollinger_up, bollinger_down, kdj_cross_up or kdj_cross_down."
+          },
+          "label": {
+            "type": "string"
+          },
+          "group": {
+            "type": "string",
+            "description": "The indicator: 均线, MACD, 突破, RSI, 布林带 or KDJ."
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "up",
+              "down"
+            ],
+            "description": "The side the signal points to; an overbought reading points down."
+          },
+          "holdingLabel": {
+            "type": "string",
+            "description": "What the signal is called while it holds."
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "new",
+              "holding",
+              null
+            ],
+            "description": "new: fired on the newest closed bar; holding: fired earlier and still holds; null otherwise."
+          },
+          "barsSince": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Closed bars since the signal fired; null unless it holds."
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Where the signal that still holds closed."
+          },
+          "stats": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MarketSetupStats"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The nightly record; null before the first nightly run or where the signal never fired."
+          }
+        }
+      },
+      "MarketSetupFrame": {
+        "type": "object",
+        "required": [
+          "frame",
+          "label",
+          "horizonBars",
+          "horizonLabel",
+          "lastBar",
+          "source",
+          "signals"
+        ],
+        "properties": {
+          "frame": {
+            "type": "string",
+            "enum": [
+              "5m",
+              "15m",
+              "60m",
+              "4h",
+              "1d"
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "horizonBars": {
+            "type": "integer",
+            "description": "How far ahead a signal's follow-through is judged, in bars of the frame: hours, up to the next day on the daily frame."
+          },
+          "horizonLabel": {
+            "type": "string",
+            "description": "The horizon in words."
+          },
+          "lastBar": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the newest closed bar the states were read on closed."
+          },
+          "source": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "label",
+                  "first",
+                  "last",
+                  "bars"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string",
+                    "description": "The series the record was read off: the site's own London spot bars, or the imported COMEX futures research series where it reaches further (60m and 4h)."
+                  },
+                  "first": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "last": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "bars": {
+                    "type": "integer"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "signals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MarketSetupSignal"
+            }
+          }
+        }
+      },
+      "MarketSetupsResponse": {
+        "type": "object",
+        "required": [
+          "symbol",
+          "frames"
+        ],
+        "properties": {
+          "symbol": {
+            "type": "string"
+          },
+          "frames": {
+            "type": "array",
+            "description": "The frames with enough closed bars, shortest first; empty for every symbol but London spot.",
+            "items": {
+              "$ref": "#/components/schemas/MarketSetupFrame"
+            }
           }
         }
       },

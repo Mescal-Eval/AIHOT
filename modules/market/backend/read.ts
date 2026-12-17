@@ -7,6 +7,7 @@ import { keyLevels, type LevelSet } from "./levels.ts";
 import { PUSH_RULES, aggregateSignalPerformance, reviewBreakouts, type BreakoutReview } from "./rules.ts";
 import { upcomingEvents, type MacroEvent } from "./macro.ts";
 import { impactVerdict, type Impact, type ImpactVerdict } from "./impact.ts";
+import { FRAME_DEFS, FRAMES, type Frame } from "./frames.ts";
 import { stanceZh, type StanceWord } from "./stance.ts";
 import { SYMBOLS, symbolDef } from "./symbols.ts";
 
@@ -284,6 +285,47 @@ export async function latestTape(symbol: string): Promise<TapeRow | null> {
     jumpAt: jump_at ? jump_at.toISOString() : null,
     asOf: updated_at.toISOString(),
   };
+}
+
+/** One time frame's latest reading, as the stance endpoint's `frames` carry them. */
+export interface FrameRow {
+  frame: Frame;
+  label: string;
+  state: TapeState;
+  /** The state in the site's words; a jump names its direction. */
+  stateLabel: string;
+  /** Percent over the frame's window (six bars), signed. */
+  move: number;
+  /** The move in spreads of its Beijing hour's norm. */
+  z: number;
+  /** Futures volume of the last complete window against the hour's median; null without fresh futures volume. */
+  rvol: number | null;
+  jumpAt: string | null;
+  /** When this reading was taken; it stays as it is while the metal is closed or the quotes stopped. */
+  asOf: string;
+}
+
+/** The latest reading on every time frame that has one, shortest first: the half hour off market_tape, the longer frames off market_tape_frame. A frame left out has too short a record yet. */
+export async function latestFrames(symbol: string): Promise<FrameRow[]> {
+  const [tape, longer] = await Promise.all([
+    latestTape(symbol),
+    sql<{ frame: Exclude<Frame, "5m">; state: TapeState; move: number; z: number; rvol: number | null; jump_at: Date | null; jump_direction: "up" | "down" | null; updated_at: Date }[]>`
+      SELECT frame, state, move, z, rvol, jump_at, jump_direction, updated_at FROM market_tape_frame WHERE symbol = ${symbol}`,
+  ]);
+  const rows: FrameRow[] = [];
+  if (tape) {
+    rows.push({ frame: "5m", label: FRAME_DEFS["5m"].label, state: tape.state, stateLabel: tape.stateLabel, move: tape.move30, z: tape.z30, rvol: tape.rvol, jumpAt: tape.jumpAt, asOf: tape.asOf });
+  }
+  for (const r of [...longer].sort((a, b) => FRAMES.indexOf(a.frame) - FRAMES.indexOf(b.frame))) {
+    rows.push({
+      frame: r.frame, label: FRAME_DEFS[r.frame].label, state: r.state,
+      stateLabel: r.state === "jump" && r.jump_direction ? `突发${r.jump_direction === "up" ? "上涨" : "下跌"}` : TAPE_STATE_ZH[r.state],
+      move: r.move, z: r.z, rvol: r.rvol,
+      jumpAt: r.jump_at ? r.jump_at.toISOString() : null,
+      asOf: r.updated_at.toISOString(),
+    });
+  }
+  return rows;
 }
 
 // ── Today's drivers: what the selected news says, per the sentiment classifier ──────────

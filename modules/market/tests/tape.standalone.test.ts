@@ -6,7 +6,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { beijingTime } from "@aihot/contracts/time";
-import { crossedLevels, JUMP_HOLD_MINUTES, jumpAdvisory, nextTape, tapeBaseline, TAPE_BASELINE_DAYS, tapeReading, type TapeBar, type TapeBaseline, type TapeReading, type Tick } from "../backend/tape.ts";
+import { crossedLevels, frameBaseline, frameReading, JUMP_HOLD_MINUTES, jumpAdvisory, nextTape, tapeBaseline, TAPE_BASELINE_DAYS, tapeReading, type TapeBar, type TapeBaseline, type TapeReading, type Tick } from "../backend/tape.ts";
+import type { Bar } from "../backend/candles.ts";
 
 const MINUTE = 60_000;
 const BAR = 5 * MINUTE;
@@ -259,4 +260,91 @@ test("crossed levels: the lines a move passed through, the end of the move first
   const many = { resistance: [], support: [3700, 3650, 3600, 3550].map((p) => ({ price: p, kind: "整数关口" })) };
   assert.deepEqual(crossedLevels(many, 3800, 3500).map((l) => l.price), [3550, 3600, 3650]);
   assert.deepEqual(crossedLevels({ resistance: [], support: [] }, 3700, 3800), []);
+});
+
+// ── The longer time frames ───────────────────────────────────────────────────────────────────
+
+/** `closes`, one hourly bar each, stamped where each closed from 08:00 Beijing; a bar's open, high and low sit on its close. */
+const hourly = (closes: number[], gapAfterBars = -1): Bar[] => closes.map((close, i) => ({
+  ts: new Date(Date.UTC(2026, 11, 1, 0, 0) + (i * 60 + (gapAfterBars >= 0 && i > gapAfterBars ? 48 * 60 : 0)) * MINUTE),
+  open: close, high: close, low: close, close, volume: 100,
+}));
+
+/** `count` closes on a deterministic random walk around `level`: no trend and no period, so every six-bar return differs. */
+const roamCloses = (level: number, count: number, seed = 7): number[] => {
+  let state = seed;
+  const step = () => ((state = (state * 1103515245 + 12345) % 2147483648) / 2147483648) - 0.5;
+  const out: number[] = [];
+  let close = level;
+  for (let i = 0; i < count; i++) {
+    close *= 1 + step() * 0.003;
+    out.push(close);
+  }
+  return out;
+};
+const roam = (level: number, count: number): Bar[] => hourly(roamCloses(level, count));
+const after = (bars: Bar[]) => new Date(bars.at(-1)!.ts.getTime() + MINUTE);
+
+test("a longer frame's norms are six-bar returns read inside each series, never across the seam of two", () => {
+  // Two series at different prices. Read as one, the six windows over the seam move about 100% and
+  // reach the top percentile; read apart, the top percentile stays under two percent.
+  const low = roam(100, 300);
+  const high = roam(200, 300);
+  assert.ok(frameBaseline([[...low, ...high]], [], after(high))!.p99 > 5);
+  assert.ok(frameBaseline([low, high], [], after(high))!.p99 < 2);
+});
+
+test("a window is six bars apart, not six hours: the windows over a two-day gap count, and only those closed by `before` do", () => {
+  // A weekend in the middle of one series: only the six windows straddling it move about ten
+  // percent, enough to be the top percentile and no more.
+  const gapped = hourly([...roamCloses(100, 300), ...roamCloses(110, 100)], 299);
+  const norms = frameBaseline([gapped], [], after(gapped))!;
+  assert.ok(norms.p99 > 5);
+  assert.ok(norms.p95 < 2);
+  // Forty rising bars at the end: with every window counted they are more than the top twentieth…
+  const run = hourly([...roamCloses(100, 300), ...Array.from({ length: 40 }, (_, i) => 100 * 1.01 ** (i + 1))]);
+  assert.ok(frameBaseline([run], [], after(run))!.p95 > 5);
+  // …and with `before` set where the run begins, the windows that closed after it are left out.
+  assert.ok(frameBaseline([run], [], run[300]!.ts)!.p95 < 2);
+});
+
+test("a longer frame says nothing without a day's worth of windows, or without moves", () => {
+  assert.equal(frameBaseline([roam(100, 293)], [], after(roam(100, 293))), null);
+  assert.ok(frameBaseline([roam(100, 294)], [], after(roam(100, 294))), "294 bars close 288 windows, a day's worth");
+  const still = hourly(new Array<number>(300).fill(100));
+  assert.equal(frameBaseline([still], [], after(still)), null, "a frame that never moves has no spread");
+});
+
+test("a longer frame is read from the price now against the close six closed bars back, and judged the way the half hour is", () => {
+  const bars = hourly(Array.from({ length: 30 }, (_, i) => 3800 + i * 7));
+  const at = new Date(bars.at(-1)!.ts.getTime() + 10 * MINUTE);
+  const base = bars.at(-6)!.close;
+  const read = (price: number, moment = at, volumeBars: Bar[] = bars) =>
+    frameReading({ price, at: moment, baseline: NORMS, bars, volumeBars, frame: "60m" });
+  const reading = read(base * 1.02)!;
+  near(reading.move, 2);
+  assert.equal(reading.state, "jump", "two percent is past the recent frame's top percentile");
+  // Futures volume of the last six closed bars against the pooled median: the hour has no norm of its own.
+  near(reading.rvol!, 600 / 500);
+  // The newest of those bars must be recent for the frame: three hours is too old for an hourly one.
+  assert.equal(read(base, new Date(at.getTime() + 3 * 60 * MINUTE))!.rvol, null);
+  assert.equal(read(base, at, [])!.rvol, null);
+  // An ordinary move is calm; no six closed bars, nothing to read.
+  assert.equal(read(base * 1.0001)!.state, "calm");
+  assert.equal(frameReading({ price: base, at, baseline: NORMS, bars: bars.slice(0, 5), volumeBars: bars, frame: "60m" }), null);
+});
+
+test("on a longer frame one jump is held for its own window, six bars long", () => {
+  const now = at("21:00");
+  const jump = { move30: 1, jump: true, state: "jump" } as const;
+  const calm = { move30: 0.05, jump: false, state: "calm" } as const;
+  const sixHours = 6 * 60 * MINUTE;
+  const first = nextTape(null, jump, now, sixHours);
+  assert.equal(first.started, true);
+  // Five hours on, the same direction is still inside its window; an hour later it is news again.
+  assert.equal(nextTape(first.jump, calm, new Date(now.getTime() + 5 * 60 * MINUTE), sixHours).state, "jump");
+  const again = nextTape(first.jump, jump, new Date(now.getTime() + 6 * 60 * MINUTE + MINUTE), sixHours);
+  assert.equal(again.started, true);
+  // The half hour's own hold is unchanged when no window is named.
+  assert.equal(nextTape(first.jump, calm, new Date(now.getTime() + (JUMP_HOLD_MINUTES + 1) * MINUTE)).state, "calm");
 });

@@ -6,16 +6,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { beijingDate, beijingTime } from "@aihot/contracts/time";
 
-// The offered granularities, mainstream order: 1m 5m 15m 60m daily weekly. Each carries its own
-// bar count (how far the window reaches), served by the module's aggregated read layer.
+// The offered granularities, mainstream order: 1m 5m 15m 60m 4h daily weekly. Each carries its own
+// bar count (how far the window reaches), served by the module's aggregated read layer. The page
+// owns the choice: the tape strip and the signal table mark the frame the chart is on.
 const RANGES = [
   { key: "1m", label: "1分", points: 240 },
   { key: "5m", label: "5分", points: 300 },
   { key: "15m", label: "15分", points: 400 },
   { key: "60m", label: "60分", points: 300 },
+  { key: "4h", label: "4小时", points: 260 },
   { key: "1d", label: "日线", points: 320 },
   { key: "1w", label: "周线", points: 150 },
 ] as const;
+
+export type ChartRange = (typeof RANGES)[number]["key"];
 
 interface Candle {
   ts: string;
@@ -70,8 +74,7 @@ function labelFor(ts: string, interval: string): string {
   return interval === "1d" || interval === "1w" ? day : time === "00:00" ? day : time;
 }
 
-export function Chart({ symbol, digits = 2 }: { symbol: string; digits?: number }) {
-  const [range, setRange] = useState<(typeof RANGES)[number]["key"]>("1m");
+export function Chart({ symbol, digits = 2, range, onRangeChange }: { symbol: string; digits?: number; range: ChartRange; onRangeChange: (range: ChartRange) => void }) {
   const [candles, setCandles] = useState<Candle[]>([]);
   const [state, setState] = useState<"loading" | "ok" | "empty">("loading");
   const box = useRef<HTMLDivElement | null>(null);
@@ -192,16 +195,17 @@ export function Chart({ symbol, digits = 2 }: { symbol: string; digits?: number 
 
   return (
     <div className="card p-4">
-      <div className="mb-3 flex items-baseline justify-between">
-        <h2 className="text-[15px] font-semibold text-ink">伦敦金现走势</h2>
-        <div className="flex gap-1" role="tablist" aria-label="区间">
+      {/* The seven ranges do not fit beside the title on a phone: the list then wraps onto its own line. */}
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-2">
+        <h2 className="shrink-0 whitespace-nowrap text-[15px] font-semibold text-ink">伦敦金现走势</h2>
+        <div className="flex flex-wrap gap-1" role="tablist" aria-label="区间">
           {RANGES.map((r) => (
             <button
               key={r.key}
               role="tab"
               aria-selected={r.key === range}
-              onClick={() => setRange(r.key)}
-              className={`min-h-7 rounded-full px-3 text-[13px] transition-colors ${r.key === range ? "bg-accent-soft font-medium text-accent" : "text-ink-3 hover:bg-well"}`}
+              onClick={() => onRangeChange(r.key)}
+              className={`min-h-7 whitespace-nowrap rounded-full px-3 text-[13px] transition-colors ${r.key === range ? "bg-accent-soft font-medium text-accent" : "text-ink-3 hover:bg-well"}`}
             >
               {r.label}
             </button>

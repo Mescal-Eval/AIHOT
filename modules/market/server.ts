@@ -72,12 +72,14 @@ export const marketServer = defineServerModule({
     // The tape reads the last hour off the minute quotes; the 30 days of them are the raw material
     // the self-built 5-minute bars (market_bar5m) and the short-term statistics are built from.
     const ticks = await sql`DELETE FROM market_ticks WHERE ts < now() - interval '30 days' RETURNING 1`;
+    // The tape log is the page's timeline of the day; a month of it also feeds the short-term statistics.
+    const tapeLog = await sql`DELETE FROM market_tape_log WHERE ts < now() - interval '30 days' RETURNING 1`;
     // Sentiment rows for articles that are no longer public must not keep feeding the stance.
     const sentiment = await sql`
       DELETE FROM market_sentiment m
       USING publications p
       WHERE m.article_id = p.article_id AND (NOT p.selected OR p.visibility <> 'public') RETURNING 1`;
-    return { marketCandlesDeleted: oneMinute.count + fiveMinute.count, marketTicksDeleted: ticks.count, marketAdvisoriesDeleted: advisories.count, marketSentimentDeleted: sentiment.count };
+    return { marketCandlesDeleted: oneMinute.count + fiveMinute.count, marketTicksDeleted: ticks.count, marketTapeLogDeleted: tapeLog.count, marketAdvisoriesDeleted: advisories.count, marketSentimentDeleted: sentiment.count };
   },
   alerts: async () => [...(await quoteStalenessFinding()), ...(await macroStalenessFinding())],
   agent: { abilities: marketAbilities },

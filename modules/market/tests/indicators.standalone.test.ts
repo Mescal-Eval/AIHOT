@@ -2,7 +2,7 @@
 // all sit on these functions, so a wrong seed here poisons everything downstream.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { atr, bollinger, correlation, donchian, drawdown, ema, macd, momentum, realizedVol, rsi, sma, touches } from "../backend/indicators.ts";
+import { atr, atrSeries, bollinger, bollingerSeries, correlation, donchian, drawdown, ema, kdjSeries, macd, macdHistogramSeries, momentum, realizedVol, rsi, rsiSeries, sma, smaSeries, touches } from "../backend/indicators.ts";
 import type { DailyCandle } from "../backend/candles.ts";
 
 const bar = (close: number, high = close, low = close): DailyCandle => ({ ts: new Date(0), open: close, high, low, close, volume: null });
@@ -83,4 +83,45 @@ test("touches counts closes within tolerance", () => {
   const closes = [100, 100.4, 101, 99.6, 100.2, 105];
   assert.equal(touches(closes, 100, 0.5), 4);
   assert.equal(touches(closes, 100, 0.1), 1);
+});
+
+// ── The series the signal table reads on every time frame ─────────────────────────────────────
+
+const near = (actual: number, expected: number) => assert.ok(Math.abs(actual - expected) < 1e-9 * Math.max(1, Math.abs(expected)), `${actual} vs ${expected}`);
+
+test("every series ends where its single reading does, so the signal table and the daily rules never disagree", () => {
+  const closes = Array.from({ length: 120 }, (_, i) => 100 + Math.sin(i / 5) * 4 + i * 0.05);
+  const bars = closes.map((close, i) => ({ ...bar(close, close + 1, close - 1), ts: new Date(i * 3_600_000) }));
+  // The running sum of the series and the one-off sum differ in the last bits.
+  near(smaSeries(closes, 20).at(-1)!, sma(closes, 20)!);
+  assert.equal(rsiSeries(closes).at(-1)!, rsi(closes));
+  assert.equal(macdHistogramSeries(closes).at(-1)!, macd(closes)!.histogram);
+  assert.equal(atrSeries(bars).at(-1)!, atr(bars));
+  near(bollingerSeries(closes).at(-1)!.upper, bollinger(closes)!.upper);
+  near(bollingerSeries(closes).at(-1)!.lower, bollinger(closes)!.lower);
+  // Nothing is read before there is enough behind it: 20 closes for an average or a band (the
+  // twentieth index carries the first), 15 for the RSI and 15 bars for the ATR, and MACD's signal
+  // line nine bars after its slow average.
+  assert.equal(smaSeries(closes, 20)[18], null);
+  assert.notEqual(smaSeries(closes, 20)[19], null);
+  assert.equal(rsiSeries(closes)[13], null);
+  assert.notEqual(rsiSeries(closes)[14], null);
+  assert.equal(macdHistogramSeries(closes)[32], null);
+  assert.notEqual(macdHistogramSeries(closes)[33], null);
+  assert.equal(atrSeries(bars)[13], null);
+  assert.notEqual(atrSeries(bars)[14], null);
+  assert.equal(bollingerSeries(closes)[18], null);
+  assert.notEqual(bollingerSeries(closes)[19], null);
+});
+
+test("kdj follows the close's place in the last nine bars: a rising run lifts K over D, a fall turns it under, flat bars leave both at 50", () => {
+  const closes = [...Array.from({ length: 30 }, (_, i) => 100 + i), ...Array.from({ length: 30 }, (_, i) => 130 - i)];
+  const kdj = kdjSeries(closes.map((close, i) => ({ ...bar(close), ts: new Date(i * 3_600_000) })));
+  assert.equal(kdj[7], null);
+  assert.notEqual(kdj[8], null, "read once nine bars exist");
+  // Rising: every close is the nine bars' high, so K climbs toward 100 and leads D.
+  assert.ok(kdj[20]!.k > kdj[20]!.d && kdj[20]!.k > 90);
+  // Falling: every close is the low, so K sinks toward 0 and drops under D.
+  assert.ok(kdj.at(-1)!.k < kdj.at(-1)!.d && kdj.at(-1)!.k < 10);
+  assert.deepEqual(kdjSeries(Array.from({ length: 20 }, () => bar(100))).at(-1), { k: 50, d: 50 });
 });

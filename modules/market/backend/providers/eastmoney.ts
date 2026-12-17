@@ -94,13 +94,13 @@ export function candlesFromEastKlines(symbol: string, bar: CandleBar, rows: stri
   return out;
 }
 
-/** Daily and intraday K-lines; `lmt` capped so a backfill pages with fewer, bigger asks. */
-export async function fetchEastCandles(symbol: string, bar: CandleBar, limit: number): Promise<Candle[]> {
+/** Daily and intraday K-lines; `lmt` capped so a backfill pages with fewer, bigger asks. `end` names the day a page stops at. */
+export async function fetchEastCandles(symbol: string, bar: CandleBar, limit: number, end = "20500101"): Promise<Candle[]> {
   const def = symbolDef(symbol);
   if (!def?.eastSecid) return [];
   const res = requireOk(await guardedFetch(
     `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${def.eastSecid}&klt=${BAR_KLT[bar]}&fqt=0`
-    + `&fields1=f1,f2,f3&fields2=f51,f52,f53,f54,f55,f56&end=20500101&lmt=${Math.min(Math.max(limit, 1), 1000)}`,
+    + `&fields1=f1,f2,f3&fields2=f51,f52,f53,f54,f55,f56&end=${end}&lmt=${Math.min(Math.max(limit, 1), 1000)}`,
     { headers: HEADERS, timeoutMs: 20_000, route: "direct", maxBytes: 1024 * 1024 },
   ), "east kline");
   const body = JSON.parse(res.text()) as { data?: { klines?: string[] } | null };

@@ -1,8 +1,10 @@
 // The module's database behaviour: quote upserts never go backwards in time, the read layer serves
 // what was stored, a day's advisories keep to that Beijing day, the report block reads the day before,
 // a rule read off stored data is commented once, the minute tape stores its reading and announces a jump
-// once, retention prunes old bars, and the content push records
-// the advisory as skipped while the channel valve is off.
+// once, retention prunes old bars, the content push records the advisory as skipped while the
+// channel valve is off, the 5-minute bars roll up into hourly ones, every time frame stores its
+// reading, and the classic signals' record is recomputed off the longest series and read back
+// beside their state.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { sql } from "@aihot/backend/db";
@@ -14,12 +16,14 @@ import { buildBars5m } from "../backend/bar5m.ts";
 import { pollEquities, pollQuotes, storeQuotes } from "../backend/quotes.ts";
 import { evaluate, twinFired } from "../backend/evaluate.ts";
 import { goldMarketBackground } from "../backend/score-context.ts";
-import { dayReport, lastClosedBar, latestQuotes, advisoriesForDay, currentLevels, latestTape, recentDrivers, storedDaySnapshot } from "../backend/read.ts";
-import { dailyCandles, intradayCandles, refreshDaily, refreshIntraday } from "../backend/candles.ts";
+import { dayReport, lastClosedBar, latestFrames, latestQuotes, advisoriesForDay, currentLevels, latestTape, recentDrivers, storedDaySnapshot } from "../backend/read.ts";
+import { buildBars60m, dailyCandles, frameBars, intervalCandles, intradayCandles, refreshDaily, refreshIntraday } from "../backend/candles.ts";
 import { catchUpDaily, runDaily, snapshotIndicators } from "../backend/daily.ts";
 import { keyLevels } from "../backend/levels.ts";
 import { CANDLE_SYMBOLS, EQUITY_SYMBOLS, SYMBOLS, isEquity, symbolDef } from "../backend/symbols.ts";
-import { runTape } from "../backend/tape.ts";
+import { runTape, tapeTimeline } from "../backend/tape.ts";
+import { currentSetups, refreshSetupStats } from "../backend/setups.ts";
+import { importResearchBars, RESEARCH_LABEL, RESEARCH_SOURCE, yahooBars } from "../backend/research.ts";
 import { marketServer } from "../server.ts";
 import type { RoutedQuote } from "../backend/providers/router.ts";
 
@@ -510,9 +514,17 @@ test("the minute tape: a reading is stored, a jump is announced once and its rev
     assert.deepEqual(await runTape(new Date(now.getTime() + 40 * 60_000)), { read: false, fired: false });
     assert.equal((await jumps()).length, 2);
     assert.equal((await latestTape("XAUUSD"))?.asOf, reversalAt.toISOString());
+    // Every real reading is appended to the day's tape log; the stopped minute added none, and the
+    // timeline compresses them into three state segments (calm, jump up, jump down).
+    const logged = await sql<{ state: string }[]>`SELECT state FROM market_tape_log WHERE symbol = 'XAUUSD' AND ts <= ${reversalAt} ORDER BY ts`;
+    assert.equal(logged.length, 4, "the calm reading, the jump minute, its repeat minute and the reversal");
+    assert.deepEqual(await tapeTimeline("XAUUSD", reversalAt).then((s) => s.map((x) => [x.state, x.direction])), [
+      ["calm", null], ["jump", "up"], ["jump", "down"],
+    ]);
   } finally {
     await sql`DELETE FROM market_advisories WHERE rule = 'jump'`;
     await sql`DELETE FROM market_tape WHERE symbol = 'XAUUSD'`;
+    await sql`DELETE FROM market_tape_log WHERE symbol = 'XAUUSD'`;
     await sql`DELETE FROM market_ticks WHERE symbol = 'XAUUSD' AND ts >= ${new Date("2026-12-02T00:00:00+08:00")}`;
     await sql`DELETE FROM market_candles WHERE source_name = 'test' AND bar = '5m'`;
     await sql`DELETE FROM market_quotes WHERE symbol = 'XAUUSD'`;
@@ -522,5 +534,212 @@ test("the minute tape: a reading is stored, a jump is announced once and its rev
       else process.env[key] = value;
     }
     installModules(installed);
+  }
+});
+
+// ── The time frames ───────────────────────────────────────────────────────────────────────────
+
+test("the hourly bars are rolled up from the 5-minute rows once their hour has closed; the chart reads 60m and 4h off them", async () => {
+  const mine = "测试小时线";
+  const day = (clock: string) => at(`2026-12-09T${clock}:00+08:00`);
+  const stamps = (clocks: string[]) => clocks.map((clock) => day(clock).toISOString());
+  const insert = (clock: string, open: number, close: number) => sql`
+    INSERT INTO market_candles (symbol, bar, ts, open, high, low, close, volume, source_name)
+    VALUES ('GC', '5m', ${day(clock)}, ${open}, ${open + 1}, ${open - 1}, ${close}, 10, ${mine}) ON CONFLICT DO NOTHING`;
+  // 5-minute bars stamped where they closed, 08:05 to 12:10: three closed hours and two rows of the fourth.
+  const start = day("08:05").getTime();
+  const rows = Array.from({ length: 50 }, (_, i) => ({ symbol: "GC", bar: "5m", ts: new Date(start + i * 300_000), open: 3800 + i, high: 3801 + i, low: 3799 + i, close: 3800.5 + i, volume: 10, source_name: mine }));
+  try {
+    await sql`INSERT INTO market_candles ${sql(rows)} ON CONFLICT (symbol, bar, ts) DO NOTHING`;
+    await buildBars60m();
+    const hourly = async () => sql<{ ts: Date; open: number; high: number; low: number; close: number; volume: number }[]>`
+      SELECT ts, open, high, low, close, volume FROM market_candles WHERE symbol = 'GC' AND bar = '60m' AND source_name = ${mine} ORDER BY ts`;
+    // Stamped at their close; the hour holding the newest row (12:10) is not written yet.
+    const first = await hourly();
+    assert.deepEqual(first.map((h) => h.ts.toISOString()), stamps(["09:00", "10:00", "11:00", "12:00"]));
+    assert.deepEqual({ ...first[0]!, ts: first[0]!.ts.toISOString() }, { ts: day("09:00").toISOString(), open: 3800, high: 3812, low: 3799, close: 3811.5, volume: 120 });
+    // A row of the next hour (13:05) closes the 12:00 hour with the rows it has; a 12:30 row arriving
+    // late lands in it on the next round. Nothing is written twice.
+    await insert("13:05", 3850, 3850.5);
+    await buildBars60m();
+    const closed = await hourly();
+    assert.deepEqual(closed.map((h) => h.ts.toISOString()), stamps(["09:00", "10:00", "11:00", "12:00", "13:00"]));
+    assert.deepEqual({ open: closed.at(-1)!.open, close: closed.at(-1)!.close, volume: closed.at(-1)!.volume }, { open: 3848, close: 3849.5, volume: 20 });
+    await insert("12:30", 3850, 3850.5);
+    await buildBars60m();
+    const late = await hourly();
+    assert.equal(late.length, 5);
+    assert.deepEqual({ close: late.at(-1)!.close, volume: late.at(-1)!.volume }, { close: 3850.5, volume: 30 });
+    // The chart reads the hourly bars as stored, and rolls them into 4-hour buckets keyed by their start.
+    const sixty = (await intervalCandles("GC", "60m", 1000)).filter((c) => c.ts.getTime() >= day("00:00").getTime() && c.ts.getTime() < at("2026-12-10T00:00:00+08:00").getTime());
+    assert.deepEqual(sixty.map((c) => c.ts.toISOString()), stamps(["09:00", "10:00", "11:00", "12:00", "13:00"]));
+    const quarter = (await intervalCandles("GC", "4h", 1000)).find((c) => c.ts.getTime() === day("08:00").getTime());
+    // 08:00–12:00 holds the 09:00, 10:00, 11:00 and 12:00 hours: the first one's open, the last one's close.
+    assert.deepEqual(quarter && { ...quarter, ts: quarter.ts.toISOString() }, { ts: day("08:00").toISOString(), open: 3800, high: 3848, low: 3799, close: 3847.5, volume: 480 });
+    // 1m and 5m go out as stored, stamped as the source stamped them.
+    assert.equal((await intervalCandles("GC", "5m", 1000)).at(-1)!.ts.toISOString(), day("13:05").toISOString());
+  } finally {
+    await sql`DELETE FROM market_candles WHERE symbol = 'GC' AND bar = '5m' AND source_name = ${mine}`;
+    await sql`DELETE FROM market_candles WHERE bar = '60m'`;
+  }
+});
+
+const near = (actual: number, expected: number) => assert.ok(Math.abs(actual - expected) < 1e-4, `${actual} vs ${expected}`);
+
+test("the daily frame keeps the newest stored bar once the clock says it closed, and leaves out the one written while still forming", async () => {
+  const mine = "测试日线收盘";
+  const symbol = "TESTDAILY";
+  const insert = (date: string, close: number) => sql`
+    INSERT INTO market_candles (symbol, bar, ts, open, high, low, close, volume, source_name)
+    VALUES (${symbol}, '1d', ${beijingMidnight(date)}, ${close}, ${close + 1}, ${close - 1}, ${close}, 10, ${mine}) ON CONFLICT DO NOTHING`;
+  try {
+    await insert("2026-12-14", 100);
+    await insert("2026-12-15", 101);
+    await insert("2026-12-16", 102);
+    // At 14:00 on the 17th the 16th's session closed at 06:15: that bar is the newest closed one, stamped where it closed.
+    const afternoon = at("2026-12-17T14:00:00+08:00");
+    const closed = await frameBars(symbol, "1d", new Date(0), afternoon);
+    assert.deepEqual(closed.map((b) => b.ts.toISOString()), ["2026-12-15", "2026-12-16", "2026-12-17"].map((d) => beijingMidnight(d).toISOString()));
+    assert.equal(closed.at(-1)!.close, 102);
+    // Before 07:00 the same bar still counts as forming.
+    assert.equal((await frameBars(symbol, "1d", new Date(0), at("2026-12-17T06:30:00+08:00"))).at(-1)!.close, 101);
+    // A catch-up that stored the 17th's bar in the middle of its session does not make it a closed one.
+    await insert("2026-12-17", 99);
+    assert.deepEqual((await frameBars(symbol, "1d", new Date(0), afternoon)).map((b) => b.close), [100, 101, 102]);
+  } finally {
+    await sql`DELETE FROM market_candles WHERE symbol = ${symbol} AND bar = '1d'`;
+  }
+});
+
+/** A close path with a seven-bar swing and a slow drift, inside narrow ranges: crosses, turns, breakouts and extremes all happen on it. */
+const pathClose = (i: number) => 3800 + (i % 7) * 2 + (i % 3) * 0.5 + (i % 11) * 0.25 + i * 0.05;
+const pathHigh = (i: number, close: number) => close + 0.1 + (i % 5) * 0.02;
+const pathLow = (i: number, close: number) => close - 0.1 - (i % 4) * 0.03;
+
+/** Bars of one stored kind for one symbol on that path, stamped where they closed and ending at 16:00 on the 10th (daily bars at Beijing midnight, the newest of them 11-10). */
+async function seedFrameBars(mine: string, symbol: string, bar: "5m" | "60m" | "1d", count: number): Promise<void> {
+  const end = at("2026-11-10T16:00:00+08:00").getTime();
+  const rows = Array.from({ length: count }, (_, i) => {
+    const close = pathClose(i);
+    const minutes = bar === "5m" ? 5 : bar === "60m" ? 60 : null;
+    return {
+      symbol, bar, ts: minutes ? new Date(end - (count - 1 - i) * minutes * 60_000) : beijingMidnight(addDays("2026-11-10", i - (count - 1))),
+      open: close, high: pathHigh(i, close), low: pathLow(i, close), close, volume: 100, source_name: mine,
+    };
+  });
+  await sql`INSERT INTO market_candles ${sql(rows)} ON CONFLICT (symbol, bar, ts) DO NOTHING`;
+}
+
+const FRAME_NOW = at("2026-11-10T16:30:00+08:00");
+
+test("the minute tape stores the longer frames' readings beside the half hour's: a frame is left out until its record is long enough", async () => {
+  const mine = "测试周期";
+  const frames = async () => (await latestFrames("XAUUSD")).map((r) => r.frame);
+  try {
+    // Eight days of 5-minute bars: enough for the half hour and for 15 minutes, nothing longer.
+    await Promise.all([seedFrameBars(mine, "XAUUSD", "5m", 2400), seedFrameBars(mine, "GC", "5m", 2400)]);
+    await sql`INSERT INTO market_ticks ${sql(Array.from({ length: 75 }, (_, i) => ({ symbol: "XAUUSD", ts: new Date(FRAME_NOW.getTime() - (75 - i) * 60_000), price: 3811.25 + (i % 7) * 0.01 })))} ON CONFLICT DO NOTHING`;
+    await sql`
+      INSERT INTO market_quotes (symbol, price, open, high, low, previous_close, change_percent, quote_at, source_name, delayed, fetched_at)
+      VALUES ('XAUUSD', 3814.6, 3811, 3814.6, 3811, 3811.25, 0.09, ${FRAME_NOW}, 'test', false, ${FRAME_NOW})
+      ON CONFLICT (symbol) DO UPDATE SET price = EXCLUDED.price, quote_at = EXCLUDED.quote_at, fetched_at = EXCLUDED.fetched_at`;
+    assert.deepEqual(await runTape(FRAME_NOW), { read: true, fired: false });
+    assert.deepEqual(await frames(), ["5m", "15m"]);
+    // Fifty-four days of hourly bars and 320 daily ones, for both metals: every frame can be read
+    // (the daily frame judges six days back, and still needs a day's worth of windows beyond them).
+    for (const symbol of ["XAUUSD", "GC"]) {
+      await seedFrameBars(mine, symbol, "60m", 1300);
+      await seedFrameBars(mine, symbol, "1d", 320);
+    }
+    assert.deepEqual(await runTape(FRAME_NOW), { read: true, fired: false });
+    assert.deepEqual(await frames(), ["5m", "15m", "60m", "4h", "1d"]);
+    const stored = await sql<{ frame: string; state: string; move: number; z: number; rvol: number | null; updated_at: Date }[]>`
+      SELECT frame, state, move, z, rvol, updated_at FROM market_tape_frame WHERE symbol = 'XAUUSD' ORDER BY frame`;
+    assert.equal(stored.length, 4, "only the longer frames live in their own table");
+    for (const row of stored) {
+      assert.ok(["calm", "active", "jump"].includes(row.state), `${row.frame} state ${row.state}`);
+      assert.ok(Number.isFinite(row.move) && Number.isFinite(row.z), `${row.frame} move ${row.move} z ${row.z}`);
+      assert.equal(row.updated_at.toISOString(), FRAME_NOW.toISOString());
+    }
+    // The 60-minute reading is the price now against the close six closed hours back.
+    const [base] = await sql<{ close: number }[]>`
+      SELECT close FROM market_candles WHERE symbol = 'XAUUSD' AND bar = '60m' AND source_name = ${mine} AND ts = ${at("2026-11-10T11:00:00+08:00")}`;
+    near(stored.find((r) => r.frame === "60m")!.move, (3814.6 / base!.close - 1) * 100);
+    // A hundred lots an hour against a median of six hundred: futures volume is read wherever its own bars were seeded.
+    assert.ok(stored.filter((r) => r.frame !== "15m").every((r) => r.rvol !== null));
+    // The page reads the half hour first, every frame with its short name.
+    const shown = await latestFrames("XAUUSD");
+    assert.deepEqual(shown.map((r) => [r.frame, r.label]), [["5m", "5分"], ["15m", "15分"], ["60m", "60分"], ["4h", "4小时"], ["1d", "日线"]]);
+    assert.ok(shown.every((r) => r.stateLabel.length > 0 && r.asOf === FRAME_NOW.toISOString()));
+  } finally {
+    await sql`DELETE FROM market_candles WHERE source_name = ${mine}`;
+    await sql`DELETE FROM market_tape_frame WHERE symbol = 'XAUUSD'`;
+    await sql`DELETE FROM market_tape WHERE symbol = 'XAUUSD'`;
+    await sql`DELETE FROM market_tape_log WHERE symbol = 'XAUUSD'`;
+    await sql`DELETE FROM market_bar5m WHERE symbol = 'XAUUSD'`;
+    await sql`DELETE FROM market_ticks WHERE ts >= ${at("2026-11-10T15:00:00+08:00")} AND ts <= ${FRAME_NOW}`;
+    await sql`DELETE FROM market_quotes WHERE symbol = 'XAUUSD'`;
+  }
+});
+
+test("the signal table: the record is recomputed nightly off the longest series stored, and read back beside each frame's state", async () => {
+  const mine = "测试信号";
+  try {
+    for (const symbol of ["XAUUSD", "GC"]) {
+      await seedFrameBars(mine, symbol, "5m", 2400);
+      await seedFrameBars(mine, symbol, "60m", 1300);
+      await seedFrameBars(mine, symbol, "1d", 320);
+    }
+    // A research answer: 1,500 hourly futures bars from a chart endpoint, one of them without a price; the last is still forming.
+    const count = 1500;
+    const stamps = Array.from({ length: count }, (_, i) => Math.floor(at("2025-10-01T08:00:00+08:00").getTime() / 1000) + i * 3600);
+    const answer = {
+      chart: { result: [{ timestamp: stamps, indicators: { quote: [{
+        open: stamps.map((_, i) => pathClose(i)), high: stamps.map((_, i) => pathHigh(i, pathClose(i))), low: stamps.map((_, i) => pathLow(i, pathClose(i))),
+        close: stamps.map((_, i) => (i === 5 ? null : pathClose(i))), volume: stamps.map(() => 1000),
+      }] } }] },
+    };
+    const parsed = yahooBars(answer);
+    assert.equal(parsed.length, count - 2, "a bar without a price and the bar still forming are skipped");
+    assert.equal(parsed[0]!.ts.getTime(), at("2025-10-01T09:00:00+08:00").getTime(), "stamped where the bar closed, not where it began");
+    assert.equal(parsed.at(-1)!.ts.getTime(), at("2025-10-01T09:00:00+08:00").getTime() + (count - 2) * 3_600_000, "the series ends with the last closed bar");
+    assert.equal(await importResearchBars(parsed), count - 2);
+    const read = await refreshSetupStats(FRAME_NOW);
+    assert.deepEqual(read.map((r) => [r.frame, r.source]), [
+      ["5m", "伦敦金现（站内 K 线）"], ["15m", "伦敦金现（站内 K 线）"],
+      // The imported futures series reaches further than the site's own 1,300 hourly bars.
+      ["60m", RESEARCH_LABEL], ["4h", RESEARCH_LABEL], ["1d", "伦敦金现（站内 K 线）"],
+    ]);
+    const hourly = await sql<{ setup: string; samples: number; direction: string; source_label: string; bars: number; horizon_bars: number }[]>`
+      SELECT setup, samples, direction, source_label, bars, horizon_bars FROM market_setup_stats WHERE symbol = 'XAUUSD' AND frame = '60m' ORDER BY setup`;
+    // A signal that never fired on the series leaves no row.
+    assert.ok(hourly.length >= 8, `${hourly.length} signals have a record`);
+    for (const key of ["ma_cross_up", "macd_turn_up", "breakout_up"]) assert.ok(hourly.some((r) => r.setup === key), `${key} has a record`);
+    assert.ok(hourly.every((r) => r.source_label === RESEARCH_LABEL && r.bars === count - 2 && r.horizon_bars === 8));
+    assert.equal(hourly.find((r) => r.setup === "ma_cross_up")!.direction, "up");
+    const table = await currentSetups("XAUUSD", FRAME_NOW);
+    assert.deepEqual(table.frames.map((f) => f.frame), ["5m", "15m", "60m", "4h", "1d"]);
+    assert.equal(table.frames.find((f) => f.frame === "4h")!.horizonLabel, "24 小时");
+    // The record names the series it was read off; the states are London spot's own bars either way.
+    assert.equal(table.frames.find((f) => f.frame === "60m")!.source!.label, RESEARCH_LABEL);
+    assert.equal(table.frames.find((f) => f.frame === "1d")!.source!.label, "伦敦金现（站内 K 线）");
+    for (const frame of table.frames) {
+      assert.equal(frame.signals.length, 12);
+      assert.equal(new Set(frame.signals.map((s) => s.setup)).size, 12);
+      // A state is either out, or new or holding with its age; a record is the nightly row of that key, when there is one.
+      assert.ok(frame.signals.every((s) => (s.status === null ? s.barsSince === null && s.since === null : s.barsSince !== null && s.since !== null)));
+      if (frame.frame === "60m") {
+        for (const s of frame.signals) {
+          const row = hourly.find((r) => r.setup === s.setup);
+          assert.equal(s.stats?.samples ?? null, row?.samples ?? null, s.setup);
+        }
+      }
+    }
+    // Only London spot is read.
+    assert.deepEqual(await currentSetups("GC", FRAME_NOW), { symbol: "GC", frames: [] });
+  } finally {
+    await sql`DELETE FROM market_candles WHERE source_name = ${mine}`;
+    await sql`DELETE FROM market_research_bars WHERE source = ${RESEARCH_SOURCE}`;
+    await sql`DELETE FROM market_setup_stats WHERE symbol = 'XAUUSD'`;
   }
 });
