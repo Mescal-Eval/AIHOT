@@ -27,6 +27,10 @@ test("a cross is new on the bar it happens on and is counted as holding for ever
   assert.equal(state(bars(flat(80)), "ma_cross_up").status, null);
   // The other way round: a fall on the seventy-first bar.
   assert.equal(state(bars([...flat(70), 99]), "ma_cross_down").status, "new");
+  // A trend that turned before the warm-up (bar 40 of 190) is still on, at its real age.
+  const early = state(bars([...flat(40), ...Array.from({ length: 150 }, (_, i) => 101 + i)]), "ma_cross_up");
+  assert.equal(early.status, "holding");
+  assert.equal(early.barsSince, 149);
 });
 
 test("a breakout holds while the price stays beyond the level it broke, and ends when a close comes back under it", () => {
@@ -86,12 +90,18 @@ test("a signal's record is the bars read by its definition: after each breakout,
   near(record.pre, (confirmed / events) * 100);
 });
 
-test("a record is thin under thirty signals, and stands off its base only by more than twice its standard error", () => {
+test("a record is thin under thirty signals, and stands off its base only by more than 3.2 standard errors", () => {
   assert.deepEqual(edgeOf({ samples: 12, hit: 70, base: 50 }), { thin: true, edge: null });
-  // A hundred signals at 62% against 50%: the standard error is under five points, so twelve is more than twice it…
-  assert.deepEqual(edgeOf({ samples: 100, hit: 62, base: 50 }), { thin: false, edge: "above" });
-  // …and eight is not.
-  assert.deepEqual(edgeOf({ samples: 100, hit: 58, base: 50 }), { thin: false, edge: null });
-  assert.deepEqual(edgeOf({ samples: 400, hit: 44, base: 50 }), { thin: false, edge: "below" });
+  // A hundred signals at 62% against 50%: the standard error is under five points, so twelve is more
+  // than twice it — and not 3.2 times it. Sixty records are read at once, and at two, three stand off by luck.
+  assert.deepEqual(edgeOf({ samples: 100, hit: 62, base: 50 }), { thin: false, edge: null });
+  // Four hundred at 62%: the standard error is under two and a half points, and twelve clears 3.2 of them…
+  assert.deepEqual(edgeOf({ samples: 400, hit: 62, base: 50 }), { thin: false, edge: "above" });
+  // …while six off at four hundred does not, and does at sixteen hundred.
+  assert.deepEqual(edgeOf({ samples: 400, hit: 44, base: 50 }), { thin: false, edge: null });
+  assert.deepEqual(edgeOf({ samples: 1600, hit: 44, base: 50 }), { thin: false, edge: "below" });
+  // Two of the five marks the page carried at two standard errors on 2026-12-18: neither clears the bar.
+  assert.deepEqual(edgeOf({ samples: 97, hit: 60.82, base: 48.11 }), { thin: false, edge: null });
+  assert.deepEqual(edgeOf({ samples: 279, hit: 45.16, base: 51.14 }), { thin: false, edge: null });
   assert.deepEqual(edgeOf({ samples: 100, hit: null, base: 50 }), { thin: false, edge: null });
 });

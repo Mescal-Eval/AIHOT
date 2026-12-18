@@ -29,8 +29,9 @@ if (!CANDLE_SYMBOLS.includes(symbol)) {
   console.error(`usage: node modules/market/scripts/backfill-daily.ts <${CANDLE_SYMBOLS.join("|")}>`);
   process.exit(2);
 }
-// The daily rules read the newest stored bar as a closed one: a bar still forming is left to the
-// nightly job, which stores it once it is final.
+// The daily rules read a bar as closed only once it has been written since its session ended: a
+// bar still forming is left to the nightly job, which stores it once it is final. A fetched row is
+// written at the moment it is read.
 const now = new Date();
 // The source's pages include the day they stop at, so the next page stops the day before this one began.
 let stop = "";
@@ -38,7 +39,7 @@ let written = 0;
 for (let pages = 1; pages <= MOST_PAGES; pages++) {
   const fetched = await page(symbol, stop ? addDays(stop, -1).replaceAll("-", "") : "20500101");
   if (!fetched.length) break;
-  const candles = fetched.filter((c) => dailyBarClosed(c.ts, now));
+  const candles = fetched.filter((c) => dailyBarClosed(c.ts, now, now));
   if (candles.length) {
     written += await storeCandleRows(candles.map((c) => ({
       symbol: c.symbol, bar: c.bar, ts: c.ts, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume, source_name: c.sourceName,

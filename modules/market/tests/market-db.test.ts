@@ -17,7 +17,7 @@ import { pollEquities, pollQuotes, storeQuotes } from "../backend/quotes.ts";
 import { evaluate, twinFired } from "../backend/evaluate.ts";
 import { goldMarketBackground } from "../backend/score-context.ts";
 import { dayReport, lastClosedBar, latestFrames, latestQuotes, advisoriesForDay, currentLevels, latestTape, recentDrivers, storedDaySnapshot } from "../backend/read.ts";
-import { buildBars60m, dailyCandles, frameBars, intervalCandles, intradayCandles, refreshDaily, refreshIntraday } from "../backend/candles.ts";
+import { buildBars60m, dailyCandles, frameBars, intervalCandles, intradayCandles, lastFrameBars, refreshDaily, refreshIntraday } from "../backend/candles.ts";
 import { catchUpDaily, runDaily, snapshotIndicators } from "../backend/daily.ts";
 import { keyLevels } from "../backend/levels.ts";
 import { CANDLE_SYMBOLS, EQUITY_SYMBOLS, SYMBOLS, isEquity, symbolDef } from "../backend/symbols.ts";
@@ -300,6 +300,9 @@ test("a K-line request the source refuses costs only itself; a day's snapshot ta
     }
     assert.equal(asked.get("GC/5m"), 3, "a refused request is tried three times, then let go");
     assert.equal(asked.get("XAUUSD/5m"), 2, "one that answers on its second try is stored");
+    // Every row a round writes is stamped with the time it was written.
+    const unstamped = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM market_candles WHERE source_name = ${mine} AND written_at IS NULL`;
+    assert.equal(unstamped[0]!.n, 0);
 
     // The 07:00 job: AU0's history from earlier days is stored, its day's bars are refused, so its
     // snapshot is marked as taken without them.
@@ -586,26 +589,52 @@ test("the hourly bars are rolled up from the 5-minute rows once their hour has c
 
 const near = (actual: number, expected: number) => assert.ok(Math.abs(actual - expected) < 1e-4, `${actual} vs ${expected}`);
 
-test("the daily frame keeps the newest stored bar once the clock says it closed, and leaves out the one written while still forming", async () => {
+test("the daily frame and the daily bars the rules read keep a stored bar once the clock says it closed and its row has been written since, and leave out the one still forming", async () => {
   const mine = "测试日线收盘";
   const symbol = "TESTDAILY";
-  const insert = (date: string, close: number) => sql`
-    INSERT INTO market_candles (symbol, bar, ts, open, high, low, close, volume, source_name)
-    VALUES (${symbol}, '1d', ${beijingMidnight(date)}, ${close}, ${close + 1}, ${close - 1}, ${close}, 10, ${mine}) ON CONFLICT DO NOTHING`;
+  // A row as a job leaves it: the nightly one writes the bar at 07:00 the morning after its session,
+  // the 07:00 job also stores the new day's row as it stands at the open.
+  const store = (date: string, close: number, writtenAt: string) => sql`
+    INSERT INTO market_candles (symbol, bar, ts, open, high, low, close, volume, source_name, written_at)
+    VALUES (${symbol}, '1d', ${beijingMidnight(date)}, ${close}, ${close + 1}, ${close - 1}, ${close}, 10, ${mine}, ${at(writtenAt)})
+    ON CONFLICT (symbol, bar, ts) DO UPDATE SET open = EXCLUDED.open, high = EXCLUDED.high, low = EXCLUDED.low, close = EXCLUDED.close, written_at = EXCLUDED.written_at`;
   try {
-    await insert("2026-12-14", 100);
-    await insert("2026-12-15", 101);
-    await insert("2026-12-16", 102);
-    // At 14:00 on the 17th the 16th's session closed at 06:15: that bar is the newest closed one, stamped where it closed.
+    await store("2026-12-14", 100, "2026-12-15T07:00:05+08:00");
+    await store("2026-12-15", 101, "2026-12-16T07:00:05+08:00");
+    await store("2026-12-16", 102, "2026-12-17T07:00:05+08:00");
+    // At 14:00 on the 17th the 16th's session closed at 06:15 and the morning's job wrote the bar: that bar is the newest closed one, stamped where it closed.
     const afternoon = at("2026-12-17T14:00:00+08:00");
     const closed = await frameBars(symbol, "1d", new Date(0), afternoon);
     assert.deepEqual(closed.map((b) => b.ts.toISOString()), ["2026-12-15", "2026-12-16", "2026-12-17"].map((d) => beijingMidnight(d).toISOString()));
     assert.equal(closed.at(-1)!.close, 102);
     // Before 07:00 the same bar still counts as forming.
     assert.equal((await frameBars(symbol, "1d", new Date(0), at("2026-12-17T06:30:00+08:00"))).at(-1)!.close, 101);
-    // A catch-up that stored the 17th's bar in the middle of its session does not make it a closed one.
-    await insert("2026-12-17", 99);
+    // The 17th's row as the 07:00 job stored it at the open, a session still running, does not make it a closed one.
+    await store("2026-12-17", 99, "2026-12-17T07:00:05+08:00");
     assert.deepEqual((await frameBars(symbol, "1d", new Date(0), afternoon)).map((b) => b.close), [100, 101, 102]);
+    // The daily bars the rules and the levels are read off leave the same bar out, oldest first.
+    const night = at("2026-12-17T06:30:00+08:00");
+    const tomorrow = at("2026-12-18T14:00:00+08:00");
+    assert.deepEqual((await frameBars(symbol, "1d", new Date(0), night)).map((b) => b.close), [100, 101], "before 07:00 the 16th's is still forming too");
+    // 14:00 on the 18th, and nobody has rewritten the 17th's row since its session ended (the source refused the morning's job): what is stored is still the snapshot from the open.
+    assert.deepEqual((await frameBars(symbol, "1d", new Date(0), tomorrow)).map((b) => b.close), [100, 101, 102], "the clock alone does not make it closed");
+    // The catch-up writes the final bar at ten.
+    await store("2026-12-17", 99, "2026-12-18T10:00:00+08:00");
+    assert.deepEqual((await frameBars(symbol, "1d", new Date(0), tomorrow)).map((b) => b.close), [100, 101, 102, 99]);
+    const read = (now: Date) => dailyCandles(symbol, 100, now).then((bars) => bars.map((b) => b.close));
+    assert.deepEqual(await read(afternoon), [100, 101, 102]);
+    assert.deepEqual(await read(night), [100, 101]);
+    assert.deepEqual(await read(tomorrow), [100, 101, 102, 99]);
+    // A row from before the time of writing was recorded is read by the clock alone.
+    await sql`UPDATE market_candles SET written_at = NULL WHERE symbol = ${symbol} AND ts = ${beijingMidnight("2026-12-16")}`;
+    assert.deepEqual(await read(afternoon), [100, 101, 102]);
+    assert.deepEqual(await read(night), [100, 101]);
+    // The chart's daily bars are the same closed sessions, stamped as stored, and its weekly bars are cut from them.
+    const chart = async (interval: "1d" | "1w", now: Date) => (await intervalCandles(symbol, interval, 10, now)).map((c) => c.close);
+    assert.deepEqual(await chart("1d", afternoon), [100, 101, 102]);
+    assert.deepEqual(await chart("1d", night), [100, 101]);
+    assert.deepEqual(await chart("1d", tomorrow), [100, 101, 102, 99]);
+    assert.deepEqual((await intervalCandles(symbol, "1w", 10, afternoon)).map((c) => [c.ts.toISOString(), c.open, c.close]), [[beijingMidnight("2026-12-14").toISOString(), 100, 102]]);
   } finally {
     await sql`DELETE FROM market_candles WHERE symbol = ${symbol} AND bar = '1d'`;
   }
@@ -690,20 +719,25 @@ test("the signal table: the record is recomputed nightly off the longest series 
       await seedFrameBars(mine, symbol, "60m", 1300);
       await seedFrameBars(mine, symbol, "1d", 320);
     }
-    // A research answer: 1,500 hourly futures bars from a chart endpoint, one of them without a price; the last is still forming.
+    // A research answer: 1,500 hourly futures bars from a chart endpoint, one of them without a price,
+    // read ten minutes into the last, which is still forming; after it Yahoo lists the latest quote on a stamp of its own.
     const count = 1500;
-    const stamps = Array.from({ length: count }, (_, i) => Math.floor(at("2025-10-01T08:00:00+08:00").getTime() / 1000) + i * 3600);
+    const first = Math.floor(at("2025-10-01T08:00:00+08:00").getTime() / 1000);
+    const stamps = Array.from({ length: count }, (_, i) => first + i * 3600);
+    stamps[count - 1] += 1234;
     const answer = {
       chart: { result: [{ timestamp: stamps, indicators: { quote: [{
         open: stamps.map((_, i) => pathClose(i)), high: stamps.map((_, i) => pathHigh(i, pathClose(i))), low: stamps.map((_, i) => pathLow(i, pathClose(i))),
         close: stamps.map((_, i) => (i === 5 ? null : pathClose(i))), volume: stamps.map(() => 1000),
       }] } }] },
     };
-    const parsed = yahooBars(answer);
-    assert.equal(parsed.length, count - 2, "a bar without a price and the bar still forming are skipped");
+    const parsed = yahooBars(answer, new Date((stamps[count - 2]! + 600) * 1000));
+    assert.equal(parsed.length, count - 3, "a bar without a price, the bar still forming and the quote row after it are skipped");
     assert.equal(parsed[0]!.ts.getTime(), at("2025-10-01T09:00:00+08:00").getTime(), "stamped where the bar closed, not where it began");
-    assert.equal(parsed.at(-1)!.ts.getTime(), at("2025-10-01T09:00:00+08:00").getTime() + (count - 2) * 3_600_000, "the series ends with the last closed bar");
-    assert.equal(await importResearchBars(parsed), count - 2);
+    assert.equal(parsed.at(-1)!.ts.getTime(), at("2025-10-01T09:00:00+08:00").getTime() + (count - 3) * 3_600_000, "the series ends with the last closed bar");
+    // Once the clock has passed that bar's end, the same answer yields it; the quote row stays out.
+    assert.equal(yahooBars(answer, new Date((stamps[count - 2]! + 3600) * 1000)).length, count - 2);
+    assert.equal(await importResearchBars(parsed), count - 3);
     const read = await refreshSetupStats(FRAME_NOW);
     assert.deepEqual(read.map((r) => [r.frame, r.source]), [
       ["5m", "伦敦金现（站内 K 线）"], ["15m", "伦敦金现（站内 K 线）"],
@@ -715,11 +749,22 @@ test("the signal table: the record is recomputed nightly off the longest series 
     // A signal that never fired on the series leaves no row.
     assert.ok(hourly.length >= 8, `${hourly.length} signals have a record`);
     for (const key of ["ma_cross_up", "macd_turn_up", "breakout_up"]) assert.ok(hourly.some((r) => r.setup === key), `${key} has a record`);
-    assert.ok(hourly.every((r) => r.source_label === RESEARCH_LABEL && r.bars === count - 2 && r.horizon_bars === 8));
+    assert.ok(hourly.every((r) => r.source_label === RESEARCH_LABEL && r.bars === count - 3 && r.horizon_bars === 8));
     assert.equal(hourly.find((r) => r.setup === "ma_cross_up")!.direction, "up");
     const table = await currentSetups("XAUUSD", FRAME_NOW);
     assert.deepEqual(table.frames.map((f) => f.frame), ["5m", "15m", "60m", "4h", "1d"]);
     assert.equal(table.frames.find((f) => f.frame === "4h")!.horizonLabel, "24 小时");
+    assert.equal(table.frames.find((f) => f.frame === "1d")!.lastBar, new Date("2026-11-09T23:00:00Z").toISOString(), "a daily bar closes at 07:00 the morning after its date");
+    // Read again on the Monday after, with nothing newer stored. A stretch of clock time holds no
+    // bars at all across a weekend; the newest two hundred closed bars are still Tuesday's, and read the same.
+    const monday = at("2026-11-16T08:00:00+08:00");
+    for (const frame of ["5m", "15m", "60m", "4h", "1d"] as const) {
+      assert.equal((await lastFrameBars("XAUUSD", frame, 200, monday)).length, 200, `${frame} reads its newest two hundred closed bars`);
+    }
+    const again = await currentSetups("XAUUSD", monday);
+    const intraday = (read: typeof table) => read.frames.filter((f) => f.frame !== "1d").map((f) => f.signals.map((s) => [s.setup, s.status, s.barsSince]));
+    assert.deepEqual(again.frames.map((f) => f.frame), ["5m", "15m", "60m", "4h", "1d"], "no frame drops out over a weekend");
+    assert.deepEqual(intraday(again), intraday(table), "the same newest bars read the same at any hour");
     // The record names the series it was read off; the states are London spot's own bars either way.
     assert.equal(table.frames.find((f) => f.frame === "60m")!.source!.label, RESEARCH_LABEL);
     assert.equal(table.frames.find((f) => f.frame === "1d")!.source!.label, "伦敦金现（站内 K 线）");

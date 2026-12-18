@@ -48,15 +48,29 @@ test("levels: reference is the last close, sides are split around it, capped at 
   assert.equal(keyLevels("XAUUSD", "2026-02-10", list.slice(0, 10), 50), null);
 });
 
+test("levels: the pivots and the range bounds come off the newest closed bar, the session before the day", () => {
+  // 59 quiet bars, then a wide last session: its range sets the pivots and its high is the 20-day high.
+  const list = bars(60, (i) => (i < 59 ? { close: 100, high: 101, low: 99 } : { close: 100, high: 105, low: 99 }));
+  const levels = keyLevels("XAUUSD", "2026-03-01", list, null)!;
+  const at = (price: number) => [...levels.resistance, ...levels.support].find((l) => Math.abs(l.price - price) < 1e-3);
+  // Pivot (105 + 99 + 100) / 3; R1 = 2 × pivot − low; S1 = 2 × pivot − high; R2 / S2 one range out.
+  assert.ok(Math.abs(levels.pivot! - 101.3333) < 1e-3, `pivot ${levels.pivot}`);
+  assert.equal(levels.resistance.at(-1)!.kind, "阻力R1");
+  assert.ok(Math.abs(levels.resistance.at(-1)!.price - 103.6667) < 1e-3, `R1 ${levels.resistance.at(-1)!.price}`);
+  assert.ok(at(107.3333)?.kind === "阻力R2" && at(97.6667)?.kind === "支撑S1" && at(95.3333)?.kind === "支撑S2");
+  assert.ok(at(105)?.kind === "20日高点", "the newest session's high is in the 20-day range");
+  assert.ok(at(99)?.kind === "20日低点", "the newest session's low is in the 20-day range");
+});
+
 test("levels: a mean the price sits on is dropped alone; the line just past it is still a level", () => {
-  // ATR ≈ 1.96 (tolerance ≈ 0.78, margin ≈ 0.39): the 5- and 10-day means sit at 100.1, inside the
-  // margin around the 100.3 close; R1 at 100.83 is outside it but within tolerance of those means.
+  // ATR ≈ 1.96 (tolerance ≈ 0.78, margin ≈ 0.39): the 5-, 10- and 20-day means sit at 100.03–100.1,
+  // inside the margin around the 100.3 close. The last bar's R1 (101.2) reports with its high (101).
   const list = bars(40, (i) => (i < 36 ? { close: 100, high: 101, low: 99 } : i < 38 ? { close: 100.1, high: 101, low: 99 } : i === 38 ? { close: 100.1, high: 100.9, low: 99.5 } : { close: 100.3, high: 101, low: 99 }));
   const levels = keyLevels("XAUUSD", "2026-02-10", list, 50)!;
   for (const l of [...levels.resistance, ...levels.support]) assert.ok(Math.abs(l.price - 100.3) > 0.39, `level inside the margin: ${l.price}`);
   const nearest = levels.resistance.at(-1)!;
-  assert.equal(nearest.kind, "阻力R1");
-  assert.ok(Math.abs(nearest.price - 100.8333) < 0.01, `nearest resistance ${nearest.price}`);
+  assert.equal(nearest.kind, "20日高点");
+  assert.ok(Math.abs(nearest.price - 101) < 0.01, `nearest resistance ${nearest.price}`);
 });
 
 test("breakout fires past the nearest resistance with an ATR margin", () => {
@@ -92,6 +106,8 @@ test("ma cross reads a V: the upturn crosses golden at the last bar, the downtur
   });
   const golden = runRules({ symbol: "XAUUSD", quote: quote(vShape.at(-1)!.close), bars: vShape, levels: LEVELS, roundStep: null });
   assert.ok(golden.some((a) => a.rule === "ma_cross" && a.direction === "up"), golden.map((a) => a.rule).join(","));
+  // Context only: a cross is listed, not sent to the model for a comment.
+  assert.equal(golden.find((a) => a.rule === "ma_cross")!.strength, 1);
   const lambdaShape = bars(28, (i) => {
     const close = i < 10 ? 100 : i < 20 ? 100 + (i - 9) : 110 - (i - 19);
     return { close, high: close + 0.5, low: close - 0.5 };

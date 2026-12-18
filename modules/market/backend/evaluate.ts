@@ -189,7 +189,7 @@ export async function evaluate(now = new Date()): Promise<EvaluateResult> {
     const [quoteRow] = await sql<{ price: number; open: number | null; previous_close: number | null; change_percent: number | null; delayed: boolean }[]>`
       SELECT price, open, previous_close, change_percent, delayed FROM market_quotes WHERE symbol = ${symbol}`;
     if (!quoteRow) continue;
-    const bars = await dailyCandles(symbol);
+    const bars = await dailyCandles(symbol, undefined, now);
     const levels = keyLevels(symbol, today, bars, def.roundStep);
     if (!levels) continue;
 

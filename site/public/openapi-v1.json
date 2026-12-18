@@ -3327,7 +3327,7 @@
     "/api/v1/market/candles": {
       "operationId": "marketCandles",
       "summary": "Get candlesticks for one symbol",
-      "description": "OHLCV bars, oldest first; timestamps are instants and the bars are cut on Asia/Shanghai clock time. 15m bars are aggregated from the stored 5m bars, 4h from the hourly bars the site rolls up from them, 1w from the daily bars; 1m is kept 7 days, 5m 90 days, 60m and 1d permanently. ETFs and miners have no candles.",
+      "description": "OHLCV bars, oldest first; timestamps are instants and the bars are cut on Asia/Shanghai clock time. 15m bars are aggregated from the stored 5m bars, 4h from the hourly bars the site rolls up from them, 1w from the daily bars; 1d and 1w hold closed sessions only; 1m is kept 7 days, 5m 90 days, 60m and 1d permanently. ETFs and miners have no candles.",
       "parameters": [
         {
           "$ref": "#/components/parameters/ActorUserAgent"
@@ -8108,7 +8108,7 @@
               "below",
               null
             ],
-            "description": "Set when the hit rate stands off the base rate by more than twice its standard error."
+            "description": "Set when the hit rate stands off the base rate by more than 3.2 standard errors. Sixty records are read at once (twelve signals on five frames); at two standard errors about three of them stand off by luck alone."
           }
         }
       },
@@ -8225,7 +8225,7 @@
           "lastBar": {
             "type": "string",
             "format": "date-time",
-            "description": "When the newest closed bar the states were read on closed."
+            "description": "When the newest closed bar the states were read on closed (a daily bar at 07:00, the morning after its date)."
           },
           "source": {
             "oneOf": [

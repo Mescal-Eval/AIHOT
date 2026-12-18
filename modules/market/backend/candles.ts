@@ -15,15 +15,16 @@ const HOURLY_REBUILD_MS = 86_400_000;
 
 type CandleRow = { symbol: string; bar: string; ts: Date; open: number; high: number; low: number; close: number; volume: number | null; source_name: string };
 
-/** Stores candles under their key; a row read again replaces the one stored. */
-export async function storeCandleRows(candles: CandleRow[]): Promise<number> {
+/** Stores candles under their key, stamped with when they were written; a row read again replaces the one stored. */
+export async function storeCandleRows(candles: CandleRow[], now: Date = new Date()): Promise<number> {
   if (!candles.length) return 0;
   // Object rows: the driver reads the keys as column names (events/hot.ts saveHeat).
+  const rows = candles.map((c) => ({ ...c, written_at: now }));
   const stored = await sql`
-    INSERT INTO market_candles ${sql(candles)}
+    INSERT INTO market_candles ${sql(rows)}
     ON CONFLICT (symbol, bar, ts) DO UPDATE SET
       open = EXCLUDED.open, high = EXCLUDED.high, low = EXCLUDED.low, close = EXCLUDED.close,
-      volume = EXCLUDED.volume, source_name = EXCLUDED.source_name
+      volume = EXCLUDED.volume, source_name = EXCLUDED.source_name, written_at = EXCLUDED.written_at
     RETURNING 1`;
   return stored.count;
 }
@@ -149,11 +150,17 @@ export interface DailyCandle {
   volume: number | null;
 }
 
-export async function dailyCandles(symbol: string, limit = DAILY_HISTORY_BARS): Promise<DailyCandle[]> {
-  const rows = await sql<{ ts: Date; open: number; high: number; low: number; close: number; volume: number | null }[]>`
-    SELECT ts, open, high, low, close, volume FROM market_candles
+/**
+ * Daily closes, oldest first. Only bars that have closed come back: the source lists the new day's
+ * row from the morning on, and the 07:00 job stores it as it stands then, so the newest row can be
+ * a session still running.
+ */
+export async function dailyCandles(symbol: string, limit = DAILY_HISTORY_BARS, now: Date = new Date()): Promise<DailyCandle[]> {
+  const rows = await sql<WrittenBar[]>`
+    SELECT ts, open, high, low, close, volume, written_at FROM market_candles
     WHERE symbol = ${symbol} AND bar = '1d' ORDER BY ts DESC LIMIT ${limit}`;
-  return rows.reverse().map((r) => ({ ts: r.ts, open: r.open, high: r.high, low: r.low, close: r.close, volume: r.volume }));
+  const closed = rows.filter((r) => dailyBarClosed(r.ts, r.written_at, now));
+  return closed.reverse().map((r) => ({ ts: r.ts, open: r.open, high: r.high, low: r.low, close: r.close, volume: r.volume }));
 }
 
 /** Intraday bars with their full OHLCV, oldest first, for the panel's chart. */
@@ -215,6 +222,11 @@ export interface Bar {
   volume: number | null;
 }
 
+/** A row as stored: a bar, and when it was last written (nothing for rows written before that was recorded). */
+export interface WrittenBar extends Bar {
+  written_at: Date | null;
+}
+
 /**
  * Merges ordered intraday rows into N-minute buckets. A row is stamped with the minute its bar
  * closed, so it belongs to the bucket holding that minute: the 10:30 row (10:25–10:30) closes the
@@ -260,13 +272,17 @@ export function weeklyFromDaily(rows: Bar[]): ChartCandle[] {
   return out;
 }
 
-/** The chart's read face: any offered interval, oldest first, at most `limit` output bars. */
-export async function intervalCandles(symbol: string, interval: ApiInterval, limit: number): Promise<ChartCandle[]> {
+/**
+ * The chart's read face: any offered interval, oldest first, at most `limit` output bars. The daily
+ * bars are the closed sessions, as the rules read them: the row the morning job stores at the open
+ * is a session still running.
+ */
+export async function intervalCandles(symbol: string, interval: ApiInterval, limit: number, now: Date = new Date()): Promise<ChartCandle[]> {
   const { bar, minutes, per } = INTERVAL_SOURCE[interval];
-  const rows = await sql<Bar[]>`
-    SELECT ts, open, high, low, close, volume FROM market_candles
+  const rows = await sql<WrittenBar[]>`
+    SELECT ts, open, high, low, close, volume, written_at FROM market_candles
     WHERE symbol = ${symbol} AND bar = ${bar} ORDER BY ts DESC LIMIT ${Math.min(Math.max(limit * per, per), 4000)}`;
-  const ordered = rows.reverse();
+  const ordered = bar === "1d" ? rows.reverse().filter((r) => dailyBarClosed(r.ts, r.written_at, now)) : rows.reverse();
   if (interval === "1w") return weeklyFromDaily(ordered).slice(-limit);
   // A bar read at its own granularity goes out as stored, stamped as the source stamped it.
   if (minutes === null || (per === 1 && minutes === BAR_MINUTES[bar])) return ordered.slice(-limit);
@@ -293,34 +309,59 @@ export function closedBuckets<B extends Bar>(rows: readonly B[], minutes: number
 /**
  * Whether the daily bar stored at `ts` (Beijing midnight of its date) has closed by `now`. The
  * 24-hour session of date D runs to 06:15 the next morning, and the nightly job stores the bar at
- * 07:00, so a bar is read as closed from 07:00 on the day after its date. A newest row that is
- * still forming (a catch-up wrote it during the day) is thereby told apart from a closed one.
+ * 07:00, so a bar is read as closed from 07:00 on the day after its date — and only once its row has
+ * been written since then. The source lists the new day's row from the morning on and the 07:00 job
+ * stores it as it stands then: a row nobody has rewritten by the next morning, the source having
+ * refused the night's job, may still be that first snapshot. A row written before `written_at` was
+ * recorded (null) is read by the clock alone.
  */
-export function dailyBarClosed(ts: Date, now: Date): boolean {
-  return now.getTime() >= beijingAt(addDays(beijingDate(ts), 1), "07:00").getTime();
+export function dailyBarClosed(ts: Date, writtenAt: Date | null, now: Date): boolean {
+  const settled = beijingAt(addDays(beijingDate(ts), 1), "07:00").getTime();
+  return now.getTime() >= settled && (writtenAt === null || writtenAt.getTime() >= settled);
 }
 
-/** The stored daily bars without the day still forming, each stamped where it closed (the next Beijing midnight). */
-function closedDaily(rows: Bar[], now: Date): Bar[] {
-  const newest = rows.at(-1);
-  const closed = newest && !dailyBarClosed(newest.ts, now) ? rows.slice(0, -1) : rows;
-  return closed.map((r) => ({ ...r, ts: beijingMidnight(addDays(beijingDate(r.ts), 1)) }));
+/** The stored daily bars that have closed, each stamped where it closed (the next Beijing midnight). */
+function closedDaily(rows: WrittenBar[], now: Date): Bar[] {
+  return rows.filter((r) => dailyBarClosed(r.ts, r.written_at, now)).map((r) => ({ ...r, ts: beijingMidnight(addDays(beijingDate(r.ts), 1)) }));
 }
 
-async function barsSince(symbol: string, bar: StoredBar, since: Date): Promise<Bar[]> {
-  return sql<Bar[]>`
-    SELECT ts, open, high, low, close, volume FROM market_candles
+async function barsSince(symbol: string, bar: StoredBar, since: Date): Promise<WrittenBar[]> {
+  return sql<WrittenBar[]>`
+    SELECT ts, open, high, low, close, volume, written_at FROM market_candles
     WHERE symbol = ${symbol} AND bar = ${bar} AND ts > ${since} ORDER BY ts`;
 }
 
+/** The closed bars of one frame out of the rows it is stored as, oldest first, stamped where each closed. */
+function frameOf(rows: WrittenBar[], frame: Frame, now: Date): Bar[] {
+  if (frame === "15m") return closedBuckets(rows, 15, false);
+  if (frame === "4h") return closedBuckets(rows, 240, true);
+  if (frame === "1d") return closedDaily(rows, now);
+  return frame === "60m" ? rows : rows.slice(0, -1);
+}
+
+/** Where a frame's bars come from: the stored kind, and how many of its rows make one bar of the frame. */
+const FRAME_SOURCE: Record<Frame, { bar: StoredBar; per: number }> = {
+  "5m": { bar: "5m", per: 1 }, "15m": { bar: "5m", per: 3 }, "60m": { bar: "60m", per: 1 }, "4h": { bar: "60m", per: 4 }, "1d": { bar: "1d", per: 1 },
+};
+
 /**
- * The closed bars of one time frame of a symbol, oldest first, stamped where each closed: what that
- * frame's tape reading and its signals are read on. `since` bounds how far back is read.
+ * The closed bars of one time frame of a symbol since a moment, oldest first: what that frame's
+ * tape reading and its signals are read on. `since` bounds how far back is read.
  */
 export async function frameBars(symbol: string, frame: Frame, since: Date, now: Date = new Date()): Promise<Bar[]> {
-  if (frame === "15m") return closedBuckets(await barsSince(symbol, "5m", since), 15, false);
-  if (frame === "4h") return closedBuckets(await barsSince(symbol, "60m", since), 240, true);
-  if (frame === "1d") return closedDaily(await barsSince(symbol, "1d", since), now);
-  const rows = await barsSince(symbol, frame === "60m" ? "60m" : "5m", since);
-  return frame === "60m" ? rows : rows.slice(0, -1);
+  return frameOf(await barsSince(symbol, FRAME_SOURCE[frame].bar, since), frame, now);
+}
+
+/**
+ * The newest `count` closed bars of one time frame, oldest first. Read by count, not over a stretch
+ * of clock time: the clock has nights, weekends and outages in it, and a stretch that holds two
+ * hundred five-minute bars on a Tuesday holds a dozen on Monday morning.
+ */
+export async function lastFrameBars(symbol: string, frame: Frame, count: number, now: Date = new Date()): Promise<Bar[]> {
+  // Two bars of rows to spare: the newest is left out while it forms, and the oldest bucket may begin mid-bar.
+  const { bar, per } = FRAME_SOURCE[frame];
+  const rows = await sql<WrittenBar[]>`
+    SELECT ts, open, high, low, close, volume, written_at FROM market_candles
+    WHERE symbol = ${symbol} AND bar = ${bar} ORDER BY ts DESC LIMIT ${(count + 2) * per + 1}`;
+  return frameOf(rows.reverse(), frame, now).slice(-count);
 }

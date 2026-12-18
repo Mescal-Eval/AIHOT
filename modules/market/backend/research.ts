@@ -19,8 +19,13 @@ const IMPORT_BATCH = 2000;
 
 type Row = Pick<Bar, "ts" | "open" | "high" | "low" | "close" | "volume">;
 
-/** The bars of one chart answer, stamped where each closed (Yahoo stamps the start). A bar without a price is skipped: the answer carries nulls for the minutes that did not trade. The last bar is still forming when the answer is taken, stamped with the hour after the download, and is left out. */
-export function yahooBars(answer: unknown): Row[] {
+/**
+ * The bars of one chart answer, stamped where each closed (Yahoo stamps the start). Only bars the
+ * clock says have closed come back: while the market is open the answer ends with the bar still
+ * forming and, after it, the latest quote on a stamp of its own minute. A bar without a price is
+ * skipped too: the answer carries nulls for the hours that did not trade.
+ */
+export function yahooBars(answer: unknown, now: Date = new Date()): Row[] {
   const chart = (answer as { chart?: { result?: Array<{ timestamp?: unknown; indicators?: { quote?: unknown } }> } })?.chart?.result?.[0];
   const stamps = Array.isArray(chart?.timestamp) ? chart.timestamp : [];
   const quote = (Array.isArray(chart?.indicators?.quote) ? chart.indicators.quote[0] : undefined) as Record<string, unknown> | undefined;
@@ -35,7 +40,9 @@ export function yahooBars(answer: unknown): Row[] {
   const out: Row[] = [];
   for (let i = 0; i < stamps.length; i++) {
     const start = stamps[i];
-    if (typeof start !== "number" || ![open[i], high[i], low[i], close[i]].every(price)) continue;
+    // Stamped on the hour, and closed by now.
+    if (typeof start !== "number" || (start * 1000) % BAR_MS !== 0 || start * 1000 + BAR_MS > now.getTime()) continue;
+    if (![open[i], high[i], low[i], close[i]].every(price)) continue;
     const traded = volume[i];
     out.push({
       ts: new Date(start * 1000 + BAR_MS),
@@ -43,7 +50,6 @@ export function yahooBars(answer: unknown): Row[] {
       volume: price(traded) ? traded : null,
     });
   }
-  out.pop();
   return out;
 }
 

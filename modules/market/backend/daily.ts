@@ -51,7 +51,7 @@ export async function runDaily(now = new Date(), fetcher?: Parameters<typeof ref
   // refused fetch is recorded and retried by the catch-up job; it must not fail the day.
   const shares = await snapshotEtfShares(now, sharesFetcher);
   // Yesterday's stance for XAU, stored once the daily bars are in.
-  const bars = await dailyCandles("XAUUSD");
+  const bars = await dailyCandles("XAUUSD", undefined, now);
   const levels = keyLevels("XAUUSD", day, bars, symbolDef("XAUUSD")?.roundStep ?? null);
   const sentiment = await recentSentiment(72);
   let stance: StanceResult | null = null;

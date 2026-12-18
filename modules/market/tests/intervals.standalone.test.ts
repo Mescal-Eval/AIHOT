@@ -62,14 +62,23 @@ test("weeklyFromDaily buckets by Beijing Monday, spanning the week boundary", ()
   assert.equal(out[2]!.close, 102);
 });
 
-test("dailyBarClosed reads a daily bar as closed from 07:00 the day after its date, on a machine in any zone", () => {
+test("dailyBarClosed reads a daily bar as closed from 07:00 the day after its date, on a machine in any zone, once its row has been written since", () => {
   const yesterday = new Date("2026-12-16T00:00:00+08:00");
-  assert.equal(dailyBarClosed(yesterday, new Date("2026-12-17T06:59:00+08:00")), false, "the session ends 06:15 and the nightly job stores the bar at 07:00");
-  assert.equal(dailyBarClosed(yesterday, new Date("2026-12-17T07:00:00+08:00")), true);
-  assert.equal(dailyBarClosed(yesterday, new Date("2026-12-16T23:00:00Z")), true, "the same moment written in UTC");
+  const nightly = new Date("2026-12-17T07:00:05+08:00");
+  assert.equal(dailyBarClosed(yesterday, nightly, new Date("2026-12-17T06:59:00+08:00")), false, "the session ends 06:15 and the nightly job stores the bar at 07:00");
+  assert.equal(dailyBarClosed(yesterday, nightly, new Date("2026-12-17T07:00:00+08:00")), true);
+  assert.equal(dailyBarClosed(yesterday, new Date("2026-12-16T23:00:00Z"), new Date("2026-12-16T23:00:00Z")), true, "the same moment written in UTC");
   // A catch-up that wrote today's bar during the day does not make it a closed one.
-  assert.equal(dailyBarClosed(new Date("2026-12-17T00:00:00+08:00"), new Date("2026-12-17T14:00:00+08:00")), false);
-  assert.equal(dailyBarClosed(new Date("2026-12-15T00:00:00+08:00"), new Date("2026-12-17T03:00:00+08:00")), true, "older bars stay closed before 07:00");
+  assert.equal(dailyBarClosed(new Date("2026-12-17T00:00:00+08:00"), new Date("2026-12-17T14:00:00+08:00"), new Date("2026-12-17T14:00:00+08:00")), false);
+  assert.equal(dailyBarClosed(new Date("2026-12-15T00:00:00+08:00"), nightly, new Date("2026-12-17T03:00:00+08:00")), true, "older bars stay closed before 07:00");
+  // The clock alone is not enough: the source lists the new day's row from 07:00 on, and a row nobody
+  // has rewritten by the next morning is still that first snapshot.
+  const snapshot = new Date("2026-12-16T07:00:05+08:00");
+  assert.equal(dailyBarClosed(yesterday, snapshot, new Date("2026-12-17T14:00:00+08:00")), false, "not rewritten since the session ended");
+  assert.equal(dailyBarClosed(yesterday, new Date("2026-12-17T15:00:00+08:00"), new Date("2026-12-17T15:00:00+08:00")), true, "the catch-up's rewrite counts");
+  // A row from before the time of writing was recorded is read by the clock alone.
+  assert.equal(dailyBarClosed(yesterday, null, new Date("2026-12-17T07:00:00+08:00")), true);
+  assert.equal(dailyBarClosed(yesterday, null, new Date("2026-12-17T06:59:00+08:00")), false);
 });
 
 test("offered intervals list", () => {

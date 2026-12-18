@@ -3,7 +3,7 @@
 // by the symbol's f59 digit count (probed live: GC=1, AU=2, XAU=2, US10Y=4). K-line rows are
 // "date,open,close,high,low,volume", Beijing time.
 import { DEFAULT_UA, guardedFetch, requireOk } from "@aihot/backend/lib/http-fetch";
-import { beijingAt } from "@aihot/contracts/time";
+import { addDays, beijingAt, beijingDate } from "@aihot/contracts/time";
 import { BAR_KLT, FAST_SYMBOLS, symbolDef, type CandleBar } from "../symbols.ts";
 import type { Candle, Quote } from "./types.ts";
 
@@ -105,4 +105,34 @@ export async function fetchEastCandles(symbol: string, bar: CandleBar, limit: nu
   ), "east kline");
   const body = JSON.parse(res.text()) as { data?: { klines?: string[] } | null };
   return candlesFromEastKlines(symbol, bar, body.data?.klines ?? []);
+}
+
+/**
+ * A quote read off the K-line host, for a symbol the quote host refused (2026-12-17: push2 closed
+ * every connection for a day while push2his kept answering). The price is the newest minute bar's
+ * close, and that bar's minute is the only evidence of when it was made. The day's open, high, low
+ * and the previous close come from the day's K-line row when it answers; the day is the session the
+ * minute lies in, 07:00 to 06:15 the next morning.
+ */
+export function quoteFromEastBars(symbol: string, minute: Candle, days: readonly Candle[]): Quote {
+  const day = minute.ts.getTime() < beijingAt(beijingDate(minute.ts), "07:00").getTime() ? addDays(beijingDate(minute.ts), -1) : beijingDate(minute.ts);
+  const at = days.findIndex((d) => beijingDate(d.ts) === day);
+  const today = at >= 0 ? days[at]! : null;
+  return {
+    symbol, price: minute.close,
+    open: today?.open ?? null, high: today?.high ?? null, low: today?.low ?? null,
+    // The SHFE future's change is measured off the previous settlement; a K-line row only knows the previous close.
+    previousClose: at > 0 && symbol !== "AU0" ? days[at - 1]!.close : null,
+    quoteAt: minute.ts, sourceName: "东方财富",
+  };
+}
+
+/** The K-line host's quote for one symbol; null when its newest minute bar does not answer. */
+export async function fetchEastBarQuote(symbol: string): Promise<Quote | null> {
+  // The chart endpoint answers with more rows than the limit asks for (a whole session of minute
+  // bars): the newest is the last.
+  const [minutes, days] = await Promise.all([fetchEastCandles(symbol, "1m", 1), fetchEastCandles(symbol, "1d", 2).catch(() => [])]);
+  const minute = minutes.at(-1);
+  if (!minute || !(minute.close > 0)) return null;
+  return quoteFromEastBars(symbol, minute, days);
 }

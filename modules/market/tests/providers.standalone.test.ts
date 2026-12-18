@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { quotesFromSinaText } from "../backend/providers/sina.ts";
-import { candlesFromEastKlines, quoteFromEastData } from "../backend/providers/eastmoney.ts";
-import { CANDLE_SYMBOLS, EQUITY_SYMBOLS, ETF_SYMBOLS, SINA_FAST, symbolDef, SYMBOLS } from "../backend/symbols.ts";
+import { candlesFromEastKlines, quoteFromEastBars, quoteFromEastData } from "../backend/providers/eastmoney.ts";
+import { CANDLE_SYMBOLS, EQUITY_SYMBOLS, ETF_SYMBOLS, FAST_SYMBOLS, SINA_FAST, symbolDef, SYMBOLS } from "../backend/symbols.ts";
 import { asiaEquitiesOpen } from "../backend/quotes.ts";
 import { allowedNumbers, clipComment, commentUsable, fallbackComment, grounded } from "../backend/commentary.ts";
 
@@ -56,8 +56,11 @@ test("sina payload → quotes for every wanted family", () => {
   for (const q of quotes) assert.equal(q.sourceName, "新浪财经");
 });
 
-test("every followed symbol but the US 10Y has a Sina code to fall back on", () => {
+test("every followed symbol but the US 10Y has a Sina code to fall back on; the yield's fallback is Eastmoney's K-line host", () => {
   assert.deepEqual(SYMBOLS.filter((s) => !s.sinaCodes?.length).map((s) => s.key), ["US10Y"]);
+  // Read off the K-line host when the quote host refuses, it needs the Eastmoney code and the fast poll.
+  assert.ok(symbolDef("US10Y")!.eastSecid);
+  assert.ok(FAST_SYMBOLS.some((s) => s.key === "US10Y"));
   // Probed live on 2026-12-09; the SHFE and SGE codes differ from the symbol keys.
   const codes = Object.fromEntries(SYMBOLS.map((s) => [s.key, s.sinaCodes?.[0]]));
   assert.equal(codes.AU0, "nf_AU0");
@@ -93,6 +96,24 @@ test("eastmoney klines parse dates, OHLCV and Beijing stamps", () => {
   assert.equal(daily[0]!.open, 3559.3);
   assert.equal(daily[0]!.high, 3588.9);
   assert.equal(daily[0]!.ts.toISOString(), new Date("2026-11-25T00:00:00+08:00").toISOString());
+});
+
+test("eastmoney's K-line host stands in for its quote host: the newest minute bar's close at its minute, the day's figures off the day's row", () => {
+  const days = candlesFromEastKlines("US10Y", "1d", ["2026-12-16,4.8372,4.9090,4.9130,4.8194", "2026-12-17,4.9090,4.9954,4.9974,4.9030", "2026-12-18,4.9954,4.9954,4.9954,4.9954"]);
+  const minute = (row: string) => candlesFromEastKlines("US10Y", "1m", [row])[0]!;
+  // 07:53 on the 18th lies in the 18th's session: that row is the day, the close before it the previous close.
+  const morning = quoteFromEastBars("US10Y", minute("2026-12-18 07:53,4.9954,4.9954,4.9954,4.9954,0"), days.slice(-2));
+  assert.equal(morning.price, 4.9954);
+  assert.equal(morning.quoteAt.toISOString(), new Date("2026-12-17T23:53:00Z").toISOString());
+  assert.deepEqual([morning.open, morning.high, morning.low, morning.previousClose], [4.9954, 4.9954, 4.9954, 4.9954]);
+  // 05:59 on the 18th still lies in the 17th's session, which runs to 06:15.
+  const night = quoteFromEastBars("US10Y", minute("2026-12-18 05:59,4.99,4.99,4.99,4.99,0"), days);
+  assert.deepEqual([night.price, night.open, night.high, night.low, night.previousClose], [4.99, 4.9090, 4.9974, 4.9030, 4.9090]);
+  assert.equal(quoteFromEastBars("US10Y", minute("2026-12-18 07:53,4.9954,4.9954,4.9954,4.9954,0"), days.slice(1, 2)).previousClose, null, "no row before the day's");
+  // Day rows that did not answer leave the price and its minute; the SHFE future never takes a previous close here.
+  const bare = quoteFromEastBars("AU0", candlesFromEastKlines("AU0", "1m", ["2026-12-18 07:53,793.5,793.6,793.7,793.4,10"])[0]!, []);
+  assert.deepEqual([bare.price, bare.open, bare.high, bare.low, bare.previousClose], [793.6, null, null, null, null]);
+  assert.equal(quoteFromEastBars("AU0", candlesFromEastKlines("AU0", "1m", ["2026-12-18 07:53,793.5,793.6,793.7,793.4,10"])[0]!, days).previousClose, null);
 });
 
 test("the equities stay off the fast poll and out of the candles; silver is polled and charted like gold", () => {

@@ -12,7 +12,7 @@ import { pageReuse } from "@aihot/web/lib/page-reuse";
 import { pageMeta, breadcrumbLd } from "@aihot/web/lib/seo";
 import type { Screen } from "@aihot/web/components/shell/screens";
 import { EmptyState } from "@aihot/web/components/ui/Page";
-import { Chart, type ChartRange } from "./Chart";
+import { Chart, isChartRange, type ChartRange } from "./Chart";
 import { QuoteCards } from "./QuoteCards";
 import { Advisories, type Performance } from "./Advisories";
 import { Drivers } from "./Drivers";
@@ -383,7 +383,7 @@ export default function MarketPage() {
       </div>
 
       {/* 经典信号表与盘面横幅一样只读伦敦金现；切到别的品种时收起。 */}
-      {symbol === "XAUUSD" && <Setups data={data.setups} selected={range} />}
+      {symbol === "XAUUSD" && <Setups data={data.setups} selected={range} onPick={(frame) => setRange((current) => (isChartRange(frame) ? frame : current))} />}
 
       <Drivers data={data.drivers} />
 

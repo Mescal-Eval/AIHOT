@@ -1,6 +1,7 @@
-// Key levels: where a gold market watches. Built by rule from the daily bars and yesterday's
-// close — pivot points, Donchian bounds, moving averages, round numbers, the year's extremes —
-// then clustered by proximity so near-identical lines report once, strongest first.
+// Key levels: where a gold market watches. Built by rule from the daily bars that have closed —
+// the newest is the session before `day`, and its range gives the pivots — Donchian bounds, moving
+// averages, round numbers, the year's extremes, then clustered by proximity so near-identical lines
+// report once, strongest first.
 import { atr, sma, touches } from "./indicators.ts";
 import type { DailyCandle } from "./candles.ts";
 
@@ -53,7 +54,7 @@ export function clusterLevels(levels: Level[], tolerance: number): Level[] {
 
 export function keyLevels(symbol: string, day: string, bars: DailyCandle[], roundStep: number | null): LevelSet | null {
   if (bars.length < 30) return null;
-  const history = bars.slice(0, -1);
+  // Every bar has closed, so the newest is the session before `day`: its levels are the ones read.
   const last = bars.at(-1)!;
   const reference = last.close;
   const atr14 = atr(bars, 14);
@@ -61,20 +62,18 @@ export function keyLevels(symbol: string, day: string, bars: DailyCandle[], roun
 
   const candidates: Level[] = [];
 
-  // Classic floor-trader pivots from the previous day.
-  if (history.length) {
-    const prev = history.at(-1)!;
-    const pivot = (prev.high + prev.low + prev.close) / 3;
-    candidates.push(
-      { price: 2 * pivot - prev.low, kind: "阻力R1", weight: 2 },
-      { price: 2 * pivot - prev.high, kind: "支撑S1", weight: 2 },
-      { price: pivot + (prev.high - prev.low), kind: "阻力R2", weight: 1 },
-      { price: pivot - (prev.high - prev.low), kind: "支撑S2", weight: 1 },
-    );
-  }
+  // Classic floor-trader pivots from the session before `day`.
+  const range = last.high - last.low;
+  const pivot = (last.high + last.low + last.close) / 3;
+  candidates.push(
+    { price: 2 * pivot - last.low, kind: "阻力R1", weight: 2 },
+    { price: 2 * pivot - last.high, kind: "支撑S1", weight: 2 },
+    { price: pivot + range, kind: "阻力R2", weight: 1 },
+    { price: pivot - range, kind: "支撑S2", weight: 1 },
+  );
   // Donchian bounds: 20-day breakout watch, 55-day range.
   for (const n of [20, 55]) {
-    const window = history.slice(-n);
+    const window = bars.slice(-n);
     if (window.length < n) continue;
     candidates.push({ price: Math.max(...window.map((b) => b.high)), kind: `${n}日高点`, weight: n === 20 ? 2 : 1 });
     candidates.push({ price: Math.min(...window.map((b) => b.low)), kind: `${n}日低点`, weight: n === 20 ? 2 : 1 });
@@ -110,6 +109,5 @@ export function keyLevels(symbol: string, day: string, bars: DailyCandle[], roun
     .sort((a, b) => a.price - b.price).slice(0, MAX_PER_SIDE).sort((a, b) => b.price - a.price);
   const support = clustered.filter((l) => l.price < reference)
     .sort((a, b) => b.price - a.price).slice(0, MAX_PER_SIDE);
-  const pivot = history.length ? (history.at(-1)!.high + history.at(-1)!.low + history.at(-1)!.close) / 3 : null;
   return { symbol, day, reference, resistance, support, pivot };
 }

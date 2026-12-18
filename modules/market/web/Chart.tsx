@@ -20,6 +20,8 @@ const RANGES = [
 ] as const;
 
 export type ChartRange = (typeof RANGES)[number]["key"];
+/** Whether a frame key, as the market API names it, is one the chart can show. */
+export const isChartRange = (key: string): key is ChartRange => RANGES.some((r) => r.key === key);
 
 interface Candle {
   ts: string;

@@ -205,17 +205,17 @@ export function runRules(input: RuleInput): Advisory[] {
     }
   }
 
-  // 3. Moving-average cross on the daily bars.
+  // 3. Moving-average cross on the daily bars: context only. After a cross the next day closes against it as often as with it.
   const ma5 = (() => { const w = closes.slice(-5); return w.length === 5 ? w.reduce((t, v) => t + v, 0) / 5 : null; })();
   const ma20 = (() => { const w = closes.slice(-20); return w.length === 20 ? w.reduce((t, v) => t + v, 0) / 20 : null; })();
   const ma5Prev = (() => { const w = closes.slice(0, -1); const a = w.slice(-5), b = w.slice(-20); return a.length === 5 && b.length === 20 ? a.reduce((t, v) => t + v, 0) / 5 - b.reduce((t, v) => t + v, 0) / 20 : null; })();
   if (ma5 !== null && ma20 !== null && ma5Prev !== null) {
     const now = ma5 - ma20;
     if (now > 0 && ma5Prev <= 0) {
-      out.push({ rule: "ma_cross", direction: "up", strength: 2, price: quote.price, level: ma20, key: `ma_cross:up:${barDay}`, title: `${name}日线金叉`, body: `5 日均线上穿 20 日均线，短线动能转强。` });
+      out.push({ rule: "ma_cross", direction: "up", strength: 1, price: quote.price, level: ma20, key: `ma_cross:up:${barDay}`, title: `${name}日线金叉`, body: `5 日均线上穿 20 日均线，短线动能转强。` });
     }
     if (now < 0 && ma5Prev >= 0) {
-      out.push({ rule: "ma_cross", direction: "down", strength: 2, price: quote.price, level: ma20, key: `ma_cross:down:${barDay}`, title: `${name}日线死叉`, body: `5 日均线下穿 20 日均线，短线动能转弱。` });
+      out.push({ rule: "ma_cross", direction: "down", strength: 1, price: quote.price, level: ma20, key: `ma_cross:down:${barDay}`, title: `${name}日线死叉`, body: `5 日均线下穿 20 日均线，短线动能转弱。` });
     }
   }
 

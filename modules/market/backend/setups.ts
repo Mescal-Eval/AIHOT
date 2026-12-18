@@ -6,8 +6,9 @@
 // frame), against the same reading on any bar. The page shows both, the state and the record.
 // Display only: nothing here announces, comments or pushes.
 import { sql } from "@aihot/backend/db";
-import { frameBars, type Bar } from "./candles.ts";
-import { FRAME_DEFS, FRAMES, frameBarMs, type Frame } from "./frames.ts";
+import { beijingAt, beijingDate } from "@aihot/contracts/time";
+import { frameBars, lastFrameBars, type Bar } from "./candles.ts";
+import { FRAME_DEFS, FRAMES, type Frame } from "./frames.ts";
 import { atrSeries, bollingerSeries, kdjSeries, macdHistogramSeries, rsiSeries, smaSeries } from "./indicators.ts";
 import { RESEARCH_LABEL, researchBars } from "./research.ts";
 import { TAPE_SYMBOL } from "./symbols.ts";
@@ -16,7 +17,7 @@ export type Direction = "up" | "down";
 
 /** Every series the signals read is defined by this bar: the 20-bar average, the slowest of them, and MACD's signal line. */
 export const WARMUP_BARS = 60;
-/** Bars the states are read on: the warm-up, and the stretch a signal is followed back over. */
+/** Bars the states are read on, counted back from the newest closed one: the warm-up, and the stretch a signal is followed back over. */
 const STATUS_BARS = 200;
 /** Fewer signals than this say nothing about the signal: the page calls the record thin. */
 export const MIN_SAMPLES = 30;
@@ -105,7 +106,10 @@ export function setupStates(bars: Bar[]): SignalState[] {
   const last = bars.length - 1;
   return signals(bars).map((signal) => {
     let event = -1;
-    for (let i = last; i >= WARMUP_BARS; i--) {
+    // The newest firing is followed back to where it is defined on both of its bars (a breakout's
+    // twenty before the bar before), not only over the warm-up: a trend that turned before it is
+    // still on, and its age is still its age.
+    for (let i = last; i > BREAKOUT_BARS; i--) {
       if (signal.fired(i)) { event = i; break; }
     }
     // A signal holds only if it has held on every bar since it fired.
@@ -180,12 +184,20 @@ export function setupStats(bars: Bar[], horizon: number): Record<string, SetupSt
   }));
 }
 
-/** Whether a record is thin, and whether its hit rate stands off its base rate by more than twice its standard error. */
+/** Standard errors a record's hit rate must stand off its base rate by before the page marks it. */
+const EDGE_SPREADS = 3.2;
+
+/**
+ * Whether a record is thin, and whether its hit rate stands off its base rate. The page reads
+ * sixty records at once (twelve signals on five frames): at two standard errors three of them stand
+ * off by luck alone — on 2026-12-18 five did and none survived a correction for the sixty comparisons —
+ * so a record is marked only at 3.2, where one false mark among the sixty has about a one-in-twelve chance.
+ */
 export function edgeOf(stats: { samples: number; hit: number | null; base: number | null }): { thin: boolean; edge: "above" | "below" | null } {
   if (stats.hit === null || stats.base === null || stats.samples < MIN_SAMPLES) return { thin: stats.samples < MIN_SAMPLES, edge: null };
   const standardError = Math.sqrt((stats.hit / 100) * (1 - stats.hit / 100) / stats.samples) * 100;
   const gap = stats.hit - stats.base;
-  return { thin: false, edge: Math.abs(gap) > 2 * standardError ? (gap > 0 ? "above" : "below") : null };
+  return { thin: false, edge: Math.abs(gap) > EDGE_SPREADS * standardError ? (gap > 0 ? "above" : "below") : null };
 }
 
 const OWN_LABEL = "伦敦金现（站内 K 线）";
@@ -260,7 +272,7 @@ export async function currentSetups(symbol: string, now = new Date()): Promise<{
   const [stored, ...series] = await Promise.all([
     sql<{ frame: Frame; setup: string; samples: number; hit: number; base: number; leg: number | null; leg_base: number | null; pre: number | null; source_label: string; first_ts: Date; last_ts: Date; bars: number }[]>`
       SELECT frame, setup, samples, hit, base, leg, leg_base, pre, source_label, first_ts, last_ts, bars FROM market_setup_stats WHERE symbol = ${symbol}`,
-    ...FRAMES.map((frame) => frameBars(symbol, frame, new Date(now.getTime() - STATUS_BARS * frameBarMs(frame)), now)),
+    ...FRAMES.map((frame) => lastFrameBars(symbol, frame, STATUS_BARS, now)),
   ]);
   const frames: SetupsFrame[] = [];
   FRAMES.forEach((frame, at) => {
@@ -268,9 +280,11 @@ export async function currentSetups(symbol: string, now = new Date()): Promise<{
     if (bars.length < WARMUP_BARS + 2) return;
     const recorded = stored.filter((s) => s.frame === frame);
     const first = recorded[0];
+    const last = bars.at(-1)!.ts;
     frames.push({
       frame, label: FRAME_DEFS[frame].label, horizonBars: FRAME_DEFS[frame].horizonBars, horizonLabel: FRAME_DEFS[frame].horizonLabel,
-      lastBar: bars.at(-1)!.ts.toISOString(),
+      // A daily bar is stamped at the midnight after its session; it closes, and is stored, at 07:00.
+      lastBar: (frame === "1d" ? beijingAt(beijingDate(last), "07:00") : last).toISOString(),
       source: first ? { label: first.source_label, first: first.first_ts.toISOString(), last: first.last_ts.toISOString(), bars: first.bars } : null,
       signals: setupStates(bars).map(({ since, ...state }) => {
         const s = recorded.find((r) => r.setup === state.setup);
