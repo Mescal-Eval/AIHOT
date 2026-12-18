@@ -5,6 +5,7 @@ import { z } from "zod";
 import { sql } from "@aihot/backend/db";
 import { modelFor } from "@aihot/backend/editorial/models";
 import { chatJson } from "@aihot/backend/providers/llm";
+import { completeReceipt } from "@aihot/backend/providers/receipts";
 import type { SentimentEntry } from "./stance.ts";
 
 const SENTIMENT_SYSTEM = `你是黄金市场的新闻情绪标注器。判断这条已精选的黄金新闻对金价短期（未来几个交易日）倾向是利多（bullish）、利空（bearish）还是中性（neutral）。
@@ -54,6 +55,8 @@ export interface SentimentOutcome {
   horizon: string;
   drivers: string[];
   model: string;
+  /** The receipt of the answer this reading came from. */
+  receiptId: number;
 }
 
 /** Classifies one article; null when the model is unavailable (nothing is stored, retried next run). */
@@ -75,17 +78,21 @@ export async function classifySentiment(a: { id: string; title: string; summary:
       maxTokens: 300,
       timeoutMs: 60_000,
     });
-    return { id: a.id, direction: normalizeDirection(res.data.direction), confidence: res.data.confidence, horizon: res.data.horizon, drivers: res.data.drivers, model };
+    return { id: a.id, direction: normalizeDirection(res.data.direction), confidence: res.data.confidence, horizon: res.data.horizon, drivers: res.data.drivers, model, receiptId: res.receiptId };
   } catch {
     return null;
   }
 }
 
+/** Stores a reading; the receipt of the answer it came from is completed in the same write. */
 export async function saveSentiment(out: SentimentOutcome): Promise<void> {
-  await sql`
-    INSERT INTO market_sentiment (article_id, direction, confidence, horizon, drivers, model)
-    VALUES (${out.id}, ${out.direction}, ${out.confidence}, ${out.horizon}, ${sql.json(out.drivers as never)}, ${out.model})
-    ON CONFLICT (article_id) DO NOTHING`;
+  await sql.begin(async (tx) => {
+    await tx`
+      INSERT INTO market_sentiment (article_id, direction, confidence, horizon, drivers, model)
+      VALUES (${out.id}, ${out.direction}, ${out.confidence}, ${out.horizon}, ${tx.json(out.drivers as never)}, ${out.model})
+      ON CONFLICT (article_id) DO NOTHING`;
+    await completeReceipt(tx, out.receiptId);
+  });
 }
 
 export async function recentSentiment(hours = 72): Promise<SentimentEntry[]> {

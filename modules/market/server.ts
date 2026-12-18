@@ -14,7 +14,7 @@ import { llmsLines } from "./backend/llms.ts";
 import { refreshMacro } from "./backend/macro.ts";
 import { runImpact } from "./backend/impact.ts";
 import { PAID_SERVICE } from "./backend/providers/paid.ts";
-import { pollEquities, pollQuotes, quotesAgeMs } from "./backend/quotes.ts";
+import { MISSING_WINDOW_MINUTES, missingQuotes, POLLED, pollEquities, pollQuotes, quotesAgeMs } from "./backend/quotes.ts";
 import { goldMarketBackground } from "./backend/score-context.ts";
 import { runSentiment } from "./backend/sentiment.ts";
 import { sentimentMarks } from "./backend/read.ts";
@@ -81,7 +81,7 @@ export const marketServer = defineServerModule({
       WHERE m.article_id = p.article_id AND (NOT p.selected OR p.visibility <> 'public') RETURNING 1`;
     return { marketCandlesDeleted: oneMinute.count + fiveMinute.count, marketTicksDeleted: ticks.count, marketTapeLogDeleted: tapeLog.count, marketAdvisoriesDeleted: advisories.count, marketSentimentDeleted: sentiment.count };
   },
-  alerts: async () => [...(await quoteStalenessFinding()), ...(await macroStalenessFinding())],
+  alerts: async () => [...(await quoteStalenessFinding()), ...(await missingQuoteFindings()), ...(await macroStalenessFinding())],
   agent: { abilities: marketAbilities },
   llms: () => llmsLines,
 });
@@ -102,6 +102,26 @@ async function quoteStalenessFinding(): Promise<Finding[]> {
     action: "看 worker 的日志里 market.poll 最近的运行结果",
     detail: `market_quotes 最新的 fetched_at 距今约 ${Math.round(age / 60_000)} 分钟`,
   }];
+}
+
+/**
+ * A symbol the minute poll keeps going without while the others come back: its source stopped
+ * answering. The owner hears of it by name, once per symbol; a whole stalled table is the finding above.
+ */
+export async function missingQuoteFindings(now = new Date()): Promise<Finding[]> {
+  if (!goldOpen(now)) return [];
+  const missing = await missingQuotes(now);
+  // Every symbol gone at once is the polling itself: the finding above says so, once.
+  if (missing.length >= POLLED.length) return [];
+  return missing.map(({ name, rounds }) => ({
+    key: `market-quote-missing:${name}`,
+    level: "today",
+    title: `${name}的报价取不到了`,
+    impact: `页面上${name}的价格停在最后一次取到的地方`,
+    heals: "轮询重新带回它后自动消失",
+    action: "看 worker 日志里 market.poll 最近的失败信息；这个品种没有备选源的话，加一个",
+    detail: `最近 ${MISSING_WINDOW_MINUTES} 分钟的报价轮询里有 ${rounds} 轮没有带回${name}`,
+  }));
 }
 
 const MACRO_STALE_DAYS = 4;

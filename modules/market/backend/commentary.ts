@@ -5,6 +5,7 @@
 import { sql } from "@aihot/backend/db";
 import { modelFor } from "@aihot/backend/editorial/models";
 import { chatJson } from "@aihot/backend/providers/llm";
+import { rejectReceivedResponse } from "@aihot/backend/providers/receipts";
 import { SITE } from "@aihot/site";
 import { z } from "zod";
 
@@ -111,6 +112,8 @@ export interface CommentResult {
   text: string;
   /** "template" when the model was off, refused, or wrote a number outside the allow-list. */
   source: "model" | "template";
+  /** The receipt of the answer that was used; null when none was. */
+  receiptId: number | null;
 }
 
 export const COMMENTARY_VERSION = "market-commentary@2";
@@ -152,9 +155,14 @@ export async function writeComment(input: CommentaryInput): Promise<CommentResul
       timeoutMs: 90_000,
     });
     const text = clipComment(res.data.comment.trim());
-    return commentUsable(text, allowed) ? { text, source: "model" } : { text: fallbackComment(input), source: "template" };
+    if (!commentUsable(text, allowed)) {
+      // Said on the receipt, so an answer that was not used is not left as one that may have been.
+      await rejectReceivedResponse(res.receiptId, `unusable comment (a number outside the allow-list): ${text.slice(0, 300)}`);
+      return { text: fallbackComment(input), source: "template", receiptId: null };
+    }
+    return { text, source: "model", receiptId: res.receiptId };
   } catch {
-    return { text: fallbackComment(input), source: "template" };
+    return { text: fallbackComment(input), source: "template", receiptId: null };
   }
 }
 

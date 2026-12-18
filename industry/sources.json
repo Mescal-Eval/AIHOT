@@ -265,6 +265,42 @@
       "syndicate_fulltext": false
     },
     {
+      "id": "web-wgc-goldhub",
+      "name": "世界黄金协会研究",
+      "kind": "web_list",
+      "config": {
+        "url": "https://www.gold.org/goldhub",
+        "itemSelector": "wgc-card",
+        "linkSelector": "a",
+        "titleSelector": ".m-card__title",
+        "publishedAtSelector": "time",
+        "allowUrlPrefixes": [
+          "https://www.gold.org/goldhub/research/"
+        ],
+        "denyUrlPrefixes": [
+          "https://www.gold.org/goldhub/research/library"
+        ],
+        "detail": {
+          "maxFetches": 20,
+          "publishedAtSelector": "time"
+        },
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 240,
+      "tags": [
+        "机构",
+        "黄金",
+        "研究"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
       "id": "rss-yahoo-gold",
       "name": "Yahoo 黄金期金新闻",
       "kind": "rss",

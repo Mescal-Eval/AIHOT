@@ -1,10 +1,11 @@
 // The module's database behaviour: quote upserts never go backwards in time, the read layer serves
 // what was stored, a day's advisories keep to that Beijing day, the report block reads the day before,
-// a rule read off stored data is commented once, the minute tape stores its reading and announces a jump
-// once, retention prunes old bars, the content push records the advisory as skipped while the
-// channel valve is off, the 5-minute bars roll up into hourly ones, every time frame stores its
-// reading, and the classic signals' record is recomputed off the longest series and read back
-// beside their state.
+// a rule read off stored data is commented once and its answer's receipt closed, a standing breakout is
+// news once whatever precision its level carries, a symbol the poll keeps missing is named for the
+// owner, the minute tape stores its reading and announces a jump once, retention prunes old bars, the
+// content push records the advisory as skipped while the channel valve is off, the 5-minute bars roll
+// up into hourly ones, every time frame stores its reading, and the classic signals' record is
+// recomputed off the longest series and read back beside their state.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { sql } from "@aihot/backend/db";
@@ -13,8 +14,9 @@ import { installModules, serverModules } from "@aihot/backend/modules";
 import { addDays, beijingMidnight } from "@aihot/contracts/time";
 import { stub } from "../../../tests/setup.ts";
 import { buildBars5m } from "../backend/bar5m.ts";
-import { pollEquities, pollQuotes, storeQuotes } from "../backend/quotes.ts";
+import { missingQuotes, pollEquities, pollQuotes, storeQuotes } from "../backend/quotes.ts";
 import { evaluate, twinFired } from "../backend/evaluate.ts";
+import { classifySentiment, saveSentiment } from "../backend/sentiment.ts";
 import { goldMarketBackground } from "../backend/score-context.ts";
 import { dayReport, lastClosedBar, latestFrames, latestQuotes, advisoriesForDay, currentLevels, latestTape, recentDrivers, storedDaySnapshot } from "../backend/read.ts";
 import { buildBars60m, dailyCandles, frameBars, intervalCandles, intradayCandles, lastFrameBars, refreshDaily, refreshIntraday } from "../backend/candles.ts";
@@ -24,7 +26,7 @@ import { CANDLE_SYMBOLS, EQUITY_SYMBOLS, SYMBOLS, isEquity, symbolDef } from "..
 import { runTape, tapeTimeline } from "../backend/tape.ts";
 import { currentSetups, refreshSetupStats } from "../backend/setups.ts";
 import { importResearchBars, RESEARCH_LABEL, RESEARCH_SOURCE, yahooBars } from "../backend/research.ts";
-import { marketServer } from "../server.ts";
+import { marketServer, missingQuoteFindings } from "../server.ts";
 import type { RoutedQuote } from "../backend/providers/router.ts";
 
 const at = (iso: string) => new Date(iso);
@@ -93,6 +95,23 @@ test("a poll the sources left short stores what arrived and goes on record namin
   await assert.rejects(pollEquities(at("2026-12-04T10:05:00+08:00"), round(EQUITY_SYMBOLS.slice(1), "2026-12-04T10:05:00+08:00")), /报价有 1 个品种没取到：黄金ETF华安$/);
   const kept = await sql`SELECT 1 FROM market_quotes WHERE symbol = ANY(${EQUITY_SYMBOLS})`;
   assert.equal(kept.length, EQUITY_SYMBOLS.length - 1);
+  // A symbol the poll keeps going without is read back off its record: each failure's own words say which.
+  const failure = await pollQuotes(at("2026-12-04T10:02:00+08:00"), round(every.filter((key) => key !== "US10Y"), "2026-12-04T10:02:00+08:00")).then(() => null, (e: Error) => e.message);
+  const stamp = at("2026-12-04T10:20:00+08:00");
+  const failed = (minutesAgo: number, error: string, job = "market.poll") => ({ job, started_at: new Date(stamp.getTime() - minutesAgo * 60_000), status: "failed", error });
+  // Ten rounds without the yield inside the window; one round without the dollar index; the same gap half an hour ago; another job's record.
+  const runs = [...Array.from({ length: 10 }, (_, i) => failed(i, failure!)), failed(1, "Error: 报价有 1 个品种没取到：美元指数"), failed(30, failure!), failed(1, failure!, "market.equities")];
+  await sql`INSERT INTO job_runs ${sql(runs)}`;
+  assert.deepEqual(await missingQuotes(stamp), [{ name: "美债10年收益率", rounds: 10 }]);
+  const findings = await missingQuoteFindings(stamp);
+  assert.deepEqual(findings.map((f) => f.key), ["market-quote-missing:美债10年收益率"]);
+  assert.match(String(findings[0]!.detail), /最近 15 分钟的报价轮询里有 10 轮没有带回美债10年收益率/);
+  assert.deepEqual(await missingQuoteFindings(at("2026-12-06T12:00:00+08:00")), [], "nothing is owed while the metal does not trade");
+  // Every symbol gone at once is the polling itself, not eight sources: that is the table-wide finding's to say, once.
+  const everything = await pollQuotes(stamp, async () => []).then(() => null, (e: Error) => e.message);
+  await sql`INSERT INTO job_runs ${sql(Array.from({ length: 10 }, (_, i) => failed(i, everything!)))}`;
+  assert.deepEqual(await missingQuoteFindings(stamp), []);
+  await sql`DELETE FROM job_runs WHERE job = 'market.poll' AND error LIKE '%没取到%'`;
   // Leave the rows the other tests started from.
   await sql`DELETE FROM market_quotes WHERE symbol <> 'DXY'`;
   await storeQuotes([quote("XAUUSD", 3640, "2026-12-01T14:05:00+08:00", "东方财富")], at("2026-12-01T14:05:00+08:00"));
@@ -188,10 +207,71 @@ test("a rule read off stored data is commented once: the advisory is claimed bef
     assert.equal(rows.length, 1, "the second cycle finds it stored");
     assert.match(String(rows[0]!.comment), /2\.12%/);
     assert.equal(asked, 1, "the model is asked once, when the advisory is new");
+    // The receipt of the answer does not stay open: it is closed with the comment that used it.
+    const [receipt] = await sql<{ status: string }[]>`SELECT status FROM receipts WHERE purpose = 'market_commentary' ORDER BY id DESC LIMIT 1`;
+    assert.equal(receipt!.status, "completed");
   } finally {
     await sql`DELETE FROM market_macro WHERE series = 'real_yield_10y' AND source_name = 'test'`;
     await sql`DELETE FROM market_candles WHERE symbol = 'XAUUSD' AND source_name = 'test'`;
     await sql`DELETE FROM market_stance WHERE symbol = 'XAUUSD'`;
+    await provider.close();
+    for (const [key, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    installModules(installed);
+  }
+});
+
+test("a breakout that stands is news once: its level is found again at the precision the column keeps", async () => {
+  // Fifty-seven flat bars, then three closing lower: the nearest resistance is the pivot R1 at
+  // 100.533333…, held in full precision by the rules and kept to four decimals by the column.
+  const flat = { symbol: "XAUUSD", bar: "1d", open: 100, high: 101, low: 99, close: 100, volume: 1, source_name: "test" } as const;
+  const lower = { symbol: "XAUUSD", bar: "1d", open: 100, high: 100.5, low: 98.6, close: 99.6, volume: 1, source_name: "test" } as const;
+  const bars = Array.from({ length: 60 }, (_, i) => ({ ...(i < 57 ? flat : lower), ts: beijingMidnight(addDays("2026-09-01", i)) }));
+  const nearest = keyLevels("XAUUSD", "2026-12-04", bars, 50)!.resistance.at(-1)!.price;
+  assert.notEqual(nearest, Number(nearest.toFixed(4)), "the level carries more decimals than the column keeps");
+  const installed = serverModules();
+  installModules([marketServer]);
+  try {
+    await sql`INSERT INTO market_candles ${sql(bars)} ON CONFLICT (symbol, bar, ts) DO NOTHING`;
+    await sql`
+      INSERT INTO market_quotes (symbol, price, open, high, low, previous_close, change_percent, quote_at, source_name, delayed, fetched_at)
+      VALUES ('XAUUSD', 101, 100, 101.5, 99.6, 99.6, 1.41, now(), 'test', false, now())
+      ON CONFLICT (symbol) DO UPDATE SET price = EXCLUDED.price, open = EXCLUDED.open, high = EXCLUDED.high, low = EXCLUDED.low,
+        previous_close = EXCLUDED.previous_close, change_percent = EXCLUDED.change_percent, quote_at = EXCLUDED.quote_at,
+        source_name = EXCLUDED.source_name, delayed = EXCLUDED.delayed, fetched_at = EXCLUDED.fetched_at`;
+    const first = at("2026-12-04T10:00:00+08:00");
+    await evaluate(first);
+    // Past the hour's quiet, in another hour of the clock, and still beyond the same level.
+    await evaluate(new Date(first.getTime() + 65 * 60_000));
+    const rows = await sql<{ level: number }[]>`SELECT level FROM market_advisories WHERE symbol = 'XAUUSD' AND rule = 'breakout' AND occurred_at >= ${first} ORDER BY id`;
+    assert.deepEqual(rows.map((r) => r.level), [Number(nearest.toFixed(4))], "reported once, at the level the column kept");
+  } finally {
+    await sql`DELETE FROM market_candles WHERE symbol = 'XAUUSD' AND source_name = 'test'`;
+    await sql`DELETE FROM market_stance WHERE symbol = 'XAUUSD'`;
+    await sql`UPDATE market_quotes SET price = 100.1, open = 100, high = 101, low = 99, previous_close = 100, change_percent = 0 WHERE symbol = 'XAUUSD'`;
+    installModules(installed);
+  }
+});
+
+test("a sentiment reading is stored with the receipt of its answer closed", async () => {
+  const provider = await stub(() => ({ id: "stub-sentiment", choices: [{ message: { content: JSON.stringify({ direction: "看空", confidence: 0.7, horizon: "days", drivers: ["美元走强"] }) } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+  const env = { LLM_BASE_URL: process.env.LLM_BASE_URL, LLM_API_KEY: process.env.LLM_API_KEY, LLM_MODEL: process.env.LLM_MODEL, MODEL_CALLS_ENABLED: process.env.MODEL_CALLS_ENABLED };
+  Object.assign(process.env, { LLM_BASE_URL: `${provider.url}/v1`, LLM_API_KEY: "test-key", LLM_MODEL: "test-model", MODEL_CALLS_ENABLED: "true" });
+  const installed = serverModules();
+  installModules([marketServer]);
+  try {
+    const out = await classifySentiment({ id: "test-sentiment", title: "美元走强，金价回落", summary: null, reason: null });
+    assert.ok(out);
+    assert.equal(out.direction, "bearish", "the Chinese wording is read as a direction");
+    await saveSentiment(out);
+    const [receipt] = await sql<{ status: string }[]>`SELECT status FROM receipts WHERE purpose = 'market_sentiment' ORDER BY id DESC LIMIT 1`;
+    assert.equal(receipt!.status, "completed");
+    const [row] = await sql<{ direction: string }[]>`SELECT direction FROM market_sentiment WHERE article_id = 'test-sentiment'`;
+    assert.equal(row!.direction, "bearish");
+  } finally {
+    await sql`DELETE FROM market_sentiment WHERE article_id = 'test-sentiment'`;
     await provider.close();
     for (const [key, value] of Object.entries(env)) {
       if (value === undefined) delete process.env[key];

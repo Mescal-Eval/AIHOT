@@ -8,8 +8,9 @@
 import { sql } from "@aihot/backend/db";
 import { beijingDate } from "@aihot/contracts/time";
 import { deliverContent } from "@aihot/backend/notify/deliver";
+import { completeReceipt } from "@aihot/backend/providers/receipts";
 import { dailyCandles, intradayCandles } from "./candles.ts";
-import { recentHeadlines, writeComment } from "./commentary.ts";
+import { recentHeadlines, writeComment, type CommentResult } from "./commentary.ts";
 import { storeStance } from "./daily.ts";
 import { keyLevels, type Level, type LevelSet } from "./levels.ts";
 import { atr } from "./indicators.ts";
@@ -43,12 +44,16 @@ export async function twinFired(symbol: string, a: Pick<Advisory, "rule" | "dire
   return Boolean(row);
 }
 
-/** When this exact condition last fired, if ever. */
+/**
+ * When this exact condition last fired, if ever. The level is met at the precision the column
+ * keeps (numeric(14,4)): the rules hold a mean or a pivot in full precision, and 3690.9519999999998
+ * stored as 3690.9520 never matched itself, so a standing breakout was reported every hour.
+ */
 async function lastFired(symbol: string, a: Advisory): Promise<Date | null> {
   const [row] = await sql<{ occurred_at: Date }[]>`
     SELECT occurred_at FROM market_advisories
     WHERE symbol = ${symbol} AND rule = ${a.rule} AND direction = ${a.direction}
-      AND level IS NOT DISTINCT FROM ${a.level}
+      AND level IS NOT DISTINCT FROM ${a.level === null ? null : Number(a.level.toFixed(4))}
       AND payload->>'variant' IS NOT DISTINCT FROM ${a.variant ?? null}
     ORDER BY occurred_at DESC LIMIT 1`;
   return row?.occurred_at ?? null;
@@ -93,9 +98,15 @@ async function saveAdvisory(symbol: string, a: Advisory, dedupe: string, now: Da
   return row?.id ?? null;
 }
 
-/** Stores the comment written for a claimed advisory, and where it came from. */
-async function storeComment(id: number, text: string, source: "model" | "template"): Promise<void> {
-  await sql`UPDATE market_advisories SET comment = ${text}, payload = payload || ${sql.json({ commentSource: source })} WHERE id = ${id}`;
+/**
+ * Stores the comment written for a claimed advisory, and where it came from; the receipt of the
+ * answer is completed in the same write.
+ */
+async function storeComment(id: number, written: CommentResult): Promise<void> {
+  await sql.begin(async (tx) => {
+    await tx`UPDATE market_advisories SET comment = ${written.text}, payload = payload || ${tx.json({ commentSource: written.source })} WHERE id = ${id}`;
+    if (written.receiptId !== null) await completeReceipt(tx, written.receiptId);
+  });
 }
 
 function pushCard(a: Advisory, symbolName: string, comment: string, strength: number) {
@@ -155,7 +166,7 @@ export async function announce(symbol: string, a: Advisory, dedupe: string, cont
       recentNews: context.headlines,
     });
     comment = written.text;
-    await storeComment(id, comment, written.source);
+    await storeComment(id, written);
   }
   let pushed = false;
   // Push discipline: only the rules on the whitelist are worth a ping (see PUSH_RULES); the

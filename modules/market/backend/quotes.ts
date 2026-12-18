@@ -16,7 +16,7 @@ export interface PollResult {
 type QuoteFetcher = (now: Date) => Promise<RoutedQuote[]>;
 
 /** What the minute poll must bring back: every followed symbol that is not on the slower equities poll. */
-const POLLED = SYMBOLS.filter((s) => !isEquity(s)).map((s) => s.key);
+export const POLLED = SYMBOLS.filter((s) => !isEquity(s)).map((s) => s.key);
 
 /**
  * A round the sources left short is not passed off as complete (a refused request is dropped by the
@@ -25,7 +25,30 @@ const POLLED = SYMBOLS.filter((s) => !isEquity(s)).map((s) => s.key);
 export function completeQuotes(wanted: ReadonlyArray<string>, got: ReadonlyArray<{ symbol: string }>): void {
   const has = new Set(got.map((q) => q.symbol));
   const missing = wanted.filter((key) => !has.has(key)).map((key) => symbolDef(key)?.name ?? key);
-  if (missing.length) throw new Error(`报价有 ${missing.length} 个品种没取到：${missing.join("、")}`);
+  if (missing.length) throw new Error(missingMessage(missing));
+}
+
+/** A poll's failure names what it did not bring back; missingQuotes reads the names back off this. */
+const missingMessage = (names: readonly string[]) => `报价有 ${names.length} 个品种没取到：${names.join("、")}`;
+const missingOf = (error: string): string[] => /报价有 \d+ 个品种没取到：(.+)/.exec(error)?.[1]?.split("、") ?? [];
+
+/** How far back the poll's failed rounds are counted, and how many must name a symbol before it counts as missing. */
+export const MISSING_WINDOW_MINUTES = 15;
+const MISSING_ROUNDS = 10;
+
+/**
+ * The symbols the minute poll has kept going without, by name and by how many failed rounds. The
+ * quote table's own fetch time cannot tell: a source answering with an older stamp than the stored
+ * one leaves the row untouched while it answers every minute. The poll's record can — each failed
+ * round names what did not come back.
+ */
+export async function missingQuotes(now = new Date()): Promise<Array<{ name: string; rounds: number }>> {
+  const rows = await sql<{ error: string | null }[]>`
+    SELECT error FROM job_runs
+    WHERE job = 'market.poll' AND status = 'failed' AND started_at <= ${now} AND started_at > ${new Date(now.getTime() - MISSING_WINDOW_MINUTES * 60_000)}`;
+  const rounds = new Map<string, number>();
+  for (const { error } of rows) for (const name of missingOf(error ?? "")) rounds.set(name, (rounds.get(name) ?? 0) + 1);
+  return [...rounds].filter(([, n]) => n >= MISSING_ROUNDS).map(([name, rounds]) => ({ name, rounds }));
 }
 
 /** One poll cycle: every followed symbol of the fast group, best source per symbol. */
